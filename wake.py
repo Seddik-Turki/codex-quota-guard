@@ -62,9 +62,23 @@ def track(root, kind, turn, state, go, now):
         return
     if not 0 <= now - state["checked"] <= 80:
         return
-    if not active.exists() or active.read_text() != turn:
+    if not active.exists() or (root / ("claimed-" + turn + ".json")).exists():
         return
-    if (root / ("claimed-" + turn + ".json")).exists():
+    if active.read_text() != turn:
+        # A real prompt clears the pending ticket above. An automatic goal
+        # continuation can reach its first model check without a new prompt.
+        ticket = read(pending)
+        if (
+            kind == "PreModelRequest"
+            and ticket.get("thread") == THREAD
+            and ticket.get("goal") is not None
+            and ticket.get("turn") == active.read_text()
+        ):
+            ticket["turn"] = turn
+            active.write_text(turn)
+            write(pending, ticket)
+        return
+    if pending.exists() and read(pending).get("turn") == turn:
         return
     wins = state["windows"]
     due = {k: w["reset"] for k, w in wins.items() if w["left"] <= 5}
@@ -152,12 +166,99 @@ def latest(m):
     return rows[0] if rows else {}
 
 
-def matches(m, ticket):
+def goal_info(m):
+    # Keep the goal body out of local state and logs.
+    g = m.call("thread/goal/get", dict(threadId=THREAD))["goal"]
+    if g is None:
+        return None
+    if g["threadId"] != THREAD:
+        raise ValueError("wrong goal thread")
+    return (g["status"], g["createdAt"])
+
+
+def observe(m, state, root=BASE):
+    """Capture an active goal at cutoff even when no subsequent hook runs."""
+    if root.name != THREAD or (root / "disable-wake").exists() or not m:
+        return
+    pending = root / "pending.json"
+    if state.get("mode") not in ("limit", "reserve"):
+        return
+    if pending.exists():
+        ticket = read(pending)
+        goal = goal_info(m)
+        if (
+            ticket.get("goal") is None
+            and goal
+            and goal[0] in ("active", "usageLimited")
+        ):
+            if goal[1] <= ticket["at"] and pending.exists():
+                ticket["goal"] = goal[1]
+                write(pending, ticket)
+        if ticket.get("goal") is not None:
+            if (
+                not goal
+                or goal[0] not in ("active", "usageLimited")
+                or goal[1] != ticket["goal"]
+            ):
+                pending.unlink(missing_ok=True)
+                (root / "progress-turn.txt").unlink(missing_ok=True)
+                write(
+                    root / "wake-result.json",
+                    dict(at=state["checked"], status="goal paused, replaced or closed"),
+                )
+        return
+    marker = root / "progress-turn.txt"
+    if (
+        not marker.exists()
+        or not -2 <= state["checked"] - marker.stat().st_mtime <= 120
+    ):
+        return
+    turn = str(uuid.UUID(marker.read_text()))
+    if (root / ("claimed-" + turn + ".json")).exists():
+        return
+    goal = goal_info(m)
+    if not goal or goal[0] not in ("active", "usageLimited"):
+        return
     row = latest(m)
-    return row.get("id") == ticket["turn"] and row.get("status") in (
+    if row.get("id") != turn or row.get("status") not in (
+        "inProgress",
+        "completed",
         "interrupted",
         "failed",
-    )
+    ):
+        return
+    if row.get("completedAt") and row["completedAt"] < state["checked"] - 60:
+        return
+    if (
+        not marker.exists()
+        or marker.read_text() != turn
+        or (root / "disable-wake").exists()
+    ):
+        return
+    track(root, "PreModelRequest", turn, state, False, time.time())
+    ticket = read(pending)
+    if ticket.get("turn") == turn:
+        ticket["goal"] = goal[1]
+        write(pending, ticket)
+        write(
+            root / "wake-result.json",
+            dict(at=state["checked"], status="queued at quota cutoff"),
+        )
+
+
+def matches(m, ticket):
+    row = latest(m)
+    if row.get("id") != ticket["turn"]:
+        return False
+    goal = goal_info(m)
+    if goal and goal[0] not in ("active", "usageLimited"):
+        return False
+    if "goal" in ticket:
+        if not goal or goal[1] != ticket["goal"]:
+            return False
+        if row.get("status") == "completed":
+            return True
+    return row.get("status") in ("interrupted", "failed")
 
 
 def resume(m, root, ticket):

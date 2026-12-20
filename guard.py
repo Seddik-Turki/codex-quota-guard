@@ -224,7 +224,9 @@ def monitor():
         if events:
             alert(state, events)
         try:
-            from wake import launch
+            from wake import launch, observe
+
+            observe(m, state)
 
             launch(state)
         except Exception as exc:

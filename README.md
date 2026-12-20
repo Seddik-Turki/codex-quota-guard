@@ -4,6 +4,8 @@ A Windows monitor for a single Codex conversation. Get a desktop notification at
 
 **This is a best-effort guard.** It cannot cap spending, undo an in-flight request, or terminate a tool already running. Monitoring uses the signed-in Codex app server without sending model prompts. Automatic continuation starts a real model turn and can incur charges.
 
+[Install](#install-on-windows) · [Session controls](#control-the-protected-session) · [Agent reproduction guide](Agent.md)
+
 ## What happens during a run
 
 | Condition | Action |
@@ -46,9 +48,22 @@ Expect a running task, a recent reading, and fresh markers for UserPromptSubmit,
 
 ## Automatic continuation
 
-The monitor polls approximately every 45 seconds, or 12 seconds near the cutoff. It does not use a model heartbeat. An allowed turn must subsequently encounter the reserve or limit at a model or tool hook. A new user prompt cancels the pending ticket. A reset by itself cannot start work.
+The monitor polls approximately every 45 seconds, or 12 seconds near the cutoff. It does not use a model heartbeat. The guard queues a ticket if work hits the reserve or limit at a model or tool hook. For an active goal the monitor also checks for a matching turn seen in the last two minutes when the cutoff arrives. This covers an agent that saves a checkpoint and ends its turn before another hook runs. A completed checkpoint must have ended within 60 seconds before the cutoff sample or later. A subsequent automatic turn for the same goal can inherit that ticket. A new user prompt cancels the pending ticket. A reset by itself cannot start work.
 
-After recovery the worker checks the last saved turn ID, interrupted or failed status, trusted hooks, an idle resumed thread, the OpenAI provider and a fresh included-usage reading. It sends the fixed continuation prompt in [wake.py](wake.py) and leaves approvals to a human. A claim is recorded before launch to prevent duplicate requests across restarts. Ambiguous failures require manual review. The desktop may need to reopen the conversation to display a continuation. A race with another client is possible.
+After recovery the worker checks the last saved turn ID, interrupted or failed status (or a completed checkpoint under the same still-active goal), trusted hooks, an idle resumed thread, the OpenAI provider and a fresh included-usage reading. It sends the fixed continuation prompt in [wake.py](wake.py) and leaves approvals to a human. A claim is recorded before launch to prevent duplicate requests across restarts. Ambiguous failures require manual review. The desktop may need to reopen the conversation to display a continuation. A race with another client is possible.
+
+## Control the protected session
+
+Use these exact prompt prefixes in the protected chat. They are local hook commands. The desktop must deliver the prompt to UserPromptSubmit.
+
+| Input | Effect |
+| --- | --- |
+| `$quota-stop` | Cancel pending recovery and local overrides and disable future wake-ups. The reserve still applies. |
+| `$quota-start` | Re-enable future wake-ups. Does not revive cancelled work. |
+| `$quota-once Summarize progress` | Let this one request through the local guard, including its tools, for up to 15 minutes. Paid usage is possible. |
+| `$quota-once` alone | Arm the next submitted prompt for 90 seconds. |
+
+Standalone controls end the submission locally. Codex may show the confirmation as a hook stop. If the desktop cannot submit a command, run `python "$dir\control.py" stop`, `start` or `once` in PowerShell using the installed directory above. Use the desktop Stop button for in-flight work. Manual goal pauses, completion and cancellation take precedence over automatic recovery. A local override cannot lift a provider block, change billing or guarantee a spending cap.
 
 ## Pause, debug or uninstall
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
 EVENTS = ("PreModelRequest", "PreToolUse", "UserPromptSubmit")
-MODULES = ("gate.py", "guard.py", "wake.py", "meter.py")
+MODULES = ("gate.py", "guard.py", "wake.py", "meter.py", "control.py")
 
 
 def patch_hooks(path, command, remove=False):

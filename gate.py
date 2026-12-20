@@ -13,7 +13,24 @@ def gate(event, root=BASE):
         return None
     kind = event.get("hook_event_name", "")
     turn = event.get("turn_id")
+    from control import operator
+
+    try:
+        override = operator(root, kind, turn, event.get("prompt", ""), time.time())
+    except (ValueError, KeyError, OSError, TypeError):
+        override = False
     del event
+    if isinstance(override, str):
+        return {"continue": False, "stopReason": override}
+    if override:
+        if kind == "UserPromptSubmit":
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": kind,
+                    "additionalContext": "The user explicitly allowed this one request through the local quota guard. Only perform the attached request. Do not change billing or resume other work.",
+                }
+            }
+        return None
     from guard import decision, summary
 
     try:
@@ -36,7 +53,7 @@ def gate(event, root=BASE):
     if not go:
         return {
             "continue": False,
-            "stopReason": "Codex quota guard paused this session. Included usage is low, blocked or unconfirmed. Wait for a confirmed reset or fresh reading.",
+            "stopReason": "Codex quota guard paused this session. Included usage is low, blocked or unconfirmed. Wait for recovery or use $quota-once followed by your request to allow possible paid usage.",
         }
     if kind in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
         try:

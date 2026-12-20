@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from gate import gate
 from guard import update
-from wake import THREAD, launch, read, ready, resume, write
+from wake import observe, THREAD, launch, read, ready, resume, write
 
 turn = str(uuid.uuid4())
 now = int(time.time())
@@ -61,6 +61,8 @@ class Fake:
                 ]
             )
         assert p["threadId"] == THREAD
+        if method == "thread/goal/get":
+            return dict(goal=getattr(self, "goal", None))
         if method == "thread/turns/list":
             return dict(data=[dict(id=self.last, status=self.status)])
         if method == "thread/resume":
@@ -127,3 +129,91 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
 print(
     "PASS simulated guard stop, confirmed reset, staggered limits, fresh denial, exact thread, one launch, completed/new turns, cancellation, opt-out"
 )
+
+with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
+    root = Path(folder) / THREAD
+    root.mkdir()
+    pending = root / "pending.json"
+    marker = root / "progress-turn.txt"
+
+    def action(kind, prompt="", tid=turn, session=THREAD):
+        return gate(
+            dict(session_id=session, turn_id=tid, hook_event_name=kind, prompt=prompt),
+            root,
+        )
+
+    def sample(s):
+        write(root / "status.json", s)
+
+    sample(s)
+    action("PreModelRequest")
+    sample(lowstate)
+    fake = Fake()
+    fake.status = "completed"
+    observe(fake, lowstate, root)
+    assert not pending.exists()
+    fake.goal = dict(threadId=THREAD, status="active", createdAt=now - 100)
+    observe(fake, lowstate, root)
+    ticket = read(pending)
+    assert ticket["goal"] == now - 100
+    with patch("time.time", return_value=now + 4):
+        sample(recovered)
+        for bad in ("paused", "complete", "blocked", "budgetLimited"):
+            fake.goal["status"] = bad
+            resume(fake, root, ticket)
+            assert not fake.sent
+        fake.goal["status"] = "active"
+        fake.goal["createdAt"] += 1
+        resume(fake, root, ticket)
+        assert not fake.sent
+        fake.goal["createdAt"] -= 1
+        assert resume(fake, root, ticket) == "completed" and fake.sent == 1
+    fake.goal["status"] = "paused"
+    observe(fake, lowstate, root)
+    assert not pending.exists()
+    sample(lowstate)
+    assert not action("UserPromptSubmit", "$quota-stop", session="different")
+    assert not (root / "disable-wake").exists()
+    assert action("UserPromptSubmit", "$quota-stop")["continue"] is False
+    assert (root / "disable-wake").exists()
+    assert action("UserPromptSubmit", "$quota-once check status")["hookSpecificOutput"]
+    assert not action("PreModelRequest") and not action("PreToolUse")
+    assert action("PreModelRequest", tid=str(uuid.uuid4()))["continue"] is False
+    with patch("time.time", return_value=now + 999):
+        assert action("PreModelRequest")["continue"] is False
+    assert action("UserPromptSubmit", "explain $quota-once")["continue"] is False
+    assert action("UserPromptSubmit", "$quota-start")["continue"] is False
+    assert not (root / "disable-wake").exists()
+    assert action("UserPromptSubmit", "$quota-once")["continue"] is False
+    assert action("UserPromptSubmit", "one request", tid=None)["hookSpecificOutput"]
+    assert not action("PreModelRequest")
+    assert action("UserPromptSubmit", "next request")["continue"] is False
+    assert not pending.exists() and not start.called
+print(
+    "PASS early checkpoint, manual pause, closed/replaced goals, controls, override isolation and expiry"
+)
+
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder) / THREAD
+    root.mkdir()
+    sample(s)
+    action("PreModelRequest")
+    sample(lowstate)
+    fake = Fake()
+    fake.goal = dict(threadId=THREAD, status="active", createdAt=now - 100)
+    observe(fake, lowstate, root)
+    later = str(uuid.uuid4())
+    assert action("PreModelRequest", tid=later)["continue"] is False
+    shifted = read(root / "pending.json")
+    assert shifted["turn"] == later and shifted["goal"] == fake.goal["createdAt"]
+    fake.last = later
+    fake.status = "completed"
+    with patch("time.time", return_value=now + 4):
+        sample(recovered)
+        assert resume(fake, root, shifted) == "completed" and fake.sent == 1
+    sample(lowstate)
+    action("UserPromptSubmit", "new instruction", tid=str(uuid.uuid4()))
+    action("PreModelRequest", tid=str(uuid.uuid4()))
+    assert not (root / "pending.json").exists()
+print("PASS active goal handoff without a new user prompt, manual replacement")

@@ -16,11 +16,22 @@ After hook review and an app restart, ask for one harmless command in the select
 
 - Run check.py for threshold crossings, reserve, deduplication and unknown usage.
 - Run round_test.py for separate hook invocations, stale samples, delayed recovery and a second session.
-- Run wake_test.py for one launch after recovery, cancellation, a changed thread, an in-progress or completed turn and denial of a fresh quota check.
+- Run wake_test.py for one launch after recovery, cancellation, a cooperative checkpoint, manual pause, one-turn override expiry, a changed thread, an in-progress or completed turn and denial of a fresh quota check.
 - Run setup_test.py to verify a temporary installation preserves another hook across reinstall and uninstall.
 
 Never fabricate a live status file. For a naturally occurring interruption, inspect pending.json locally, then look for one claim and a wake result after recovery. If an attempt is ambiguous, inspect the conversation before considering a manual retry. Never delete an attempt record to force a replay.
 
-## 4. Report evidence
+## 4. Diagnose a missed wake-up
+
+1. Check the task and reading timestamp first. A reset popup confirms account recovery only. A model turn requires an eligible ticket.
+2. Check whether automatic resume is enabled and whether the same goal is active. A goal paused by its owner must stay paused. Never restart it to test the guard.
+3. Check the timeline. The fallback watches for a matching turn with recent activity (120 seconds) and a checkpoint ending no more than 60 seconds before the sample. A subsequent automatic turn in the same goal can inherit its ticket. A new user prompt clears it.
+4. Look for a claim, attempt record and wake-result.json. If the worker reports changed eligibility, check the latest turn, goal, workspace, hook trust and fresh usage before asking the operator how to proceed.
+
+## 5. Operator commands
+
+Commands belong to the user. Do not run a paid override on the user's behalf without their explicit instruction. Test them through wake_test.py using temporary paths. In a real chat, `$quota-stop` cancels pending continuation, disables future wakes and clears overrides. It leaves quota enforcement enabled. `$quota-start` allows future wake-ups. `$quota-once <request>` allows one turn for up to 15 minutes. For the PowerShell fallback and time limits see [session controls](README.md#control-the-protected-session).
+
+## 6. Report evidence
 
 Distinguish offline simulations, live hook timestamps, scheduler restart, and an actual completed recovery. State which were verified and which were not. A fresh account reading cannot promise free usage. Include the stop and uninstall steps. Keep runtime state, full paths, account information, identifiers and project contents out of commits.

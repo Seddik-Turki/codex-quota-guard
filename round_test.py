@@ -13,7 +13,7 @@ from guard import BASE, update
 with tempfile.TemporaryDirectory(dir=BASE) as folder:
     sandbox = Path(folder) / BASE.name
     sandbox.mkdir()
-    for script in ["meter.py", "guard.py", "gate.py"]:
+    for script in ["meter.py", "guard.py", "gate.py", "control.py"]:
         shutil.copyfile(BASE / script, sandbox / script)
 
     def run(event, thread=BASE.name):
