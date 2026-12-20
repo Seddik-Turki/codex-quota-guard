@@ -1,0 +1,15 @@
+__pycache__/
+.ruff_cache/
+.venv/
+*.pyc
+*.json
+*.log
+*.lock
+*.tmp
+*.seen
+*.turn
+*.txt
+disable-wake
+.env*
+schema/
+testhome/
