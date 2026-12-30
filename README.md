@@ -24,7 +24,7 @@ Get-ScheduledTask -TaskName "CodexQuotaGuard-$id"
 python "$dir\guard.py" doctor
 ```
 
-Run `doctor` within five minutes of the tool check. It checks the original workspace, exact hook commands, trust and activity since installation. Exit code zero also requires an open quota reading.
+Run `doctor` within five minutes of the tool check. It checks the workspace, trusted commands, a prompt since hook installation and recent model and tool activity. Exit code zero also requires an open quota reading.
 
 ## Control the protected session
 

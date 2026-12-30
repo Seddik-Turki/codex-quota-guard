@@ -22,7 +22,10 @@ with tempfile.TemporaryDirectory() as temp:
     configure(root, file, work)
     assert (root / "disable-wake").exists()
     assert all((root / f).is_file() for f in MODULES)
+    import os
+    os.utime(root / "gate.py", (100, 100))
     configure(root, file, work, resume=True, reserve=15, priority=25)
+    assert (root / "gate.py").stat().st_mtime == 100
     assert json.loads((root / "policy.json").read_bytes()) == dict(reserve=15, priority=25)
     assert not (root / "disable-wake").exists()
     hooks = json.loads(file.read_bytes())["hooks"]

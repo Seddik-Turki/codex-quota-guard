@@ -250,11 +250,13 @@ def monitor():
         if events:
             alert(state, events)
         try:
-            from wake import launch, observe
+            from wake import confirm_end, launch, observe
 
             observe(m, state)
-
-            launch(state)
+            confirm_end(m, state)
+            if state.get("endedTurn"):
+                save(STATE, state)
+                launch(state)
         except Exception as exc:
             save(
                 BASE / "wake-result.json",
@@ -278,11 +280,16 @@ def diagnose(m, root, now):
     for event, status in hook_states(m, root).items():
         try:
             seen = (root / (event + ".seen")).stat().st_mtime
-            recent = installed <= seen and 0 <= now - seen <= 300
+            observed = installed <= seen <= now
+            recent = observed and now - seen <= 300
         except OSError:
-            recent = False
-        checks[event] = f"{status}, " + ("seen recently" if recent else "no recent invocation")
-        valid = valid and status == "trusted" and recent
+            observed = recent = False
+        detail = "seen recently" if recent else (
+            "seen since installation" if observed else "no post-install invocation")
+        checks[event] = f"{status}, {detail}"
+        # A long turn gets no additional user submissions while it runs.
+        valid = valid and status == "trusted" and (
+            observed if event == "UserPromptSubmit" else recent)
     return checks, valid
 
 

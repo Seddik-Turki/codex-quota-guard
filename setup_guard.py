@@ -76,7 +76,9 @@ def configure(root, hooks, work, resume=False, remove=False, reserve=5, priority
     (root / "disable-wake").touch()
     manifest.write_text(json.dumps(settings), encoding="utf8")
     for name in MODULES:
-        shutil.copyfile(SOURCE / name, root / name)
+        target = root / name
+        if not target.is_file() or target.read_bytes() != (SOURCE / name).read_bytes():
+            shutil.copyfile(SOURCE / name, target)
     (root / "workspace.txt").write_text(str(work), encoding="utf8")
     policy = root / "policy.json"
     temp = policy.with_suffix(".tmp")

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from gate import gate
 from guard import update
-from wake import observe, THREAD, launch, read, ready, resume, write
+from wake import confirm_end, observe, THREAD, launch, read, ready, resume, write
 
 turn = str(uuid.uuid4())
 now = int(time.time())
@@ -67,7 +67,7 @@ class Fake:
         if method == "thread/goal/get":
             return dict(goal=getattr(self, "goal", None))
         if method == "thread/turns/list":
-            return dict(data=[dict(id=self.last, status=self.status)])
+            return dict(data=[dict(id=self.last, status=self.status, completedAt=getattr(self, "end", now))])
         if method == "thread/resume":
             return dict(
                 thread=dict(id=self.target, status=dict(type="idle")),
@@ -107,6 +107,17 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
     with patch("time.time", return_value=now + 4):
         write(state, recovered)
         from wake import run_exclusive
+        live = Fake()
+        for end in (None, False, 0, now + 90):
+            live.end = end
+            confirm_end(live, recovered, root)
+            launch(recovered, root)
+            resume(live, root, ticket)
+            assert pending.exists() and not start.called and not live.sent
+        live.end = now + 2
+        confirm_end(live, recovered, root)
+        assert recovered["endedTurn"] == turn
+        write(state, recovered)
         start.side_effect = lambda *a, **kw: run_exclusive(root, turn, lambda _: None)
         launch(recovered, root)
         launch(recovered, root)
@@ -257,12 +268,20 @@ with tempfile.TemporaryDirectory() as folder:
         write(project / "pending.json", dict(thread=project.name, turn=turn,
               at=now-5, sequence=0, due={"primary":now-1}))
         state = update({}, usage(), now)[0]
-        state.update(thread=project.name, reserve=15, recovery=dict(sequence=1, at=now))
+        state.update(thread=project.name, reserve=15, endedTurn=turn, recovery=dict(sequence=1, at=now))
         write(project / "status.json", state)
         assert decision(state, now, project.name, 15)
         state["windows"]["secondary"]["left"] = 15
         assert not decision(state, now, project.name, 15)
     calls = []
+    first_status = read(first / "status.json")
+    from wake import claim_next
+    write(first / "status.json", dict(first_status, endedTurn=None))
+    with patch("wake.os.rename") as rename:
+        assert not claim_next(first, turn, now)
+        claim_next(second, turn, now)
+        assert rename.call_count == 1 and rename.call_args.args[0].parent == second
+    write(first / "status.json", first_status)
     run_exclusive(second, turn, calls.append)
     assert not calls and (second / "pending.json").exists()
 
@@ -297,6 +316,12 @@ with tempfile.TemporaryDirectory() as folder:
         (root / (event + ".seen")).touch()
     assert diagnose(fake, root, time.time())[1]
     assert not diagnose(fake, root, time.time() + 301)[1]
+    later = time.time() + 302
+    for event in ("PreModelRequest", "PreToolUse"):
+        os.utime(root / (event + ".seen"), (later, later))
+    assert diagnose(fake, root, later)[1]
+    for event in ("PreModelRequest", "PreToolUse"):
+        os.utime(root / (event + ".seen"), None)
     os.utime(root / "gate.py", (time.time()+1, time.time()+1))
     assert not diagnose(fake, root, time.time())[1]
     os.utime(root / "gate.py", (1, 1))

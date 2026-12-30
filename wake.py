@@ -110,6 +110,26 @@ def ready(ticket, state, now, thread=THREAD, **limits):
     )
 
 
+def has_ended(row, now):
+    # A second app-server can label a live desktop turn interrupted with no end time.
+    end = row.get("completedAt")
+    return (row.get("status") in ("interrupted", "failed", "completed")
+            and type(end) is int and 0 < end <= now)
+
+
+def confirm_end(m, state, root=BASE):
+    """Only advertise a ready ticket to other projects after observing its end."""
+    state.pop("endedTurn", None)
+    if not m or (root / "disable-wake").exists():
+        return
+    ticket = read(root / "pending.json")
+    if not ready(ticket, state, time.time()):
+        return
+    row = latest(m)
+    if row.get("id") == ticket["turn"] and has_ended(row, time.time()):
+        state["endedTurn"] = ticket["turn"]
+
+
 def launch(state, root=BASE):
     pending = root / "pending.json"
     if root.name != THREAD or not pending.exists() or (root / "disable-wake").exists():
@@ -119,7 +139,7 @@ def launch(state, root=BASE):
         return
     turn = str(uuid.UUID(ticket["turn"]))
     claim = root / ("claimed-" + turn + ".json")
-    if claim.exists():
+    if claim.exists() or state.get("endedTurn") != turn:
         return
     sp.Popen(
         [sys.executable, str(root / "wake.py"), turn],
@@ -246,7 +266,7 @@ def observe(m, state, root=BASE):
 
 def matches(m, ticket):
     row = latest(m)
-    if row.get("id") != ticket["turn"]:
+    if row.get("id") != ticket["turn"] or not has_ended(row, time.time()):
         return False
     goal = goal_info(m)
     if goal and goal[0] not in ("active", "usageLimited"):
@@ -347,7 +367,8 @@ def claim_next(root, turn, now):
             if (folder / ("claimed-" + uid + ".json")).exists():
                 continue
             reserve, priority = policy(folder)
-            if ready(ticket, read(folder / "status.json"), now, folder.name, reserve=reserve):
+            state = read(folder / "status.json")
+            if state.get("endedTurn") == uid and ready(ticket, state, now, folder.name, reserve=reserve):
                 choices.append((-priority, ticket["at"], folder.name, uid))
         except (ValueError, KeyError, TypeError, OSError, AttributeError):
             continue

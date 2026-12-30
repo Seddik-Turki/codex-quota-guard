@@ -36,7 +36,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Use Python 3.10+ with Tk.' }
 $work = (Resolve-Path -LiteralPath $Workspace).Path
 $options = @('--reserve', "$Reserve", '--priority', "$Priority")
 if ($AutoResume) { $options += '--resume' }
-if ($old) { Stop-ScheduledTask -TaskName $task }
+if ($old) {
+    Stop-ScheduledTask -TaskName $task
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ((Get-ScheduledTask -TaskName $task).State -in 'Running', 'Queued') {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Previous monitor is still stopping. Retry setup.' }
+        Start-Sleep -Milliseconds 250
+    }
+}
 try {
     & $python $installer $id $work @options
     if ($LASTEXITCODE -ne 0) { throw 'Installation failed.' }
@@ -48,5 +55,14 @@ try {
     Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 } finally {
     if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $task }
+}
+# IgnoreNew can discard a start request during a Windows task transition.
+Start-Sleep -Seconds 2
+if ((Get-ScheduledTask -TaskName $task).State -eq 'Ready') {
+    Start-ScheduledTask -TaskName $task
+    Start-Sleep -Seconds 2
+}
+if ((Get-ScheduledTask -TaskName $task).State -ne 'Running') {
+    throw 'Monitor did not stay running. Check Task Scheduler and rerun setup.'
 }
 Write-Output "Installed in $folder. Review the three gate.py entries in Codex /hooks and fully restart the app."
