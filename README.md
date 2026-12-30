@@ -21,9 +21,10 @@ Review the three installed `gate.py` commands in Codex `/hooks`, then fully quit
 ```powershell
 $dir = Join-Path $env:LOCALAPPDATA "CodexQuotaGuard\$id"
 Get-ScheduledTask -TaskName "CodexQuotaGuard-$id"
-python "$dir\guard.py"
-Get-ChildItem $dir -Filter '*.seen' | Select-Object Name, LastWriteTime
+python "$dir\guard.py" doctor
 ```
+
+Run `doctor` within five minutes of the tool check. It checks the original workspace, exact hook commands, trust and activity since installation. Exit code zero also requires an open quota reading.
 
 ## Control the protected session
 

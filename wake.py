@@ -261,6 +261,23 @@ def matches(m, ticket):
     return row.get("status") in ("interrupted", "failed")
 
 
+def hook_states(m, root):
+    hooks = m.call("hooks/list", dict(cwds=[str(WORK)]))["data"][0]["hooks"]
+    expected = read(root / "install.json").get("command")
+    result = {}
+    for event in ("PreModelRequest", "PreToolUse", "UserPromptSubmit"):
+        name = event[0].lower() + event[1:]
+        matches = [h for h in hooks if h["eventName"] == name and expected
+                   and h.get("command") == expected]
+        if len(matches) != 1:
+            result[event] = "duplicate" if matches else "missing"
+        elif matches[0].get("enabled") is not True:
+            result[event] = "disabled"
+        else:
+            result[event] = matches[0].get("trustStatus") or "unknown"
+    return result
+
+
 def resume(m, root, ticket):
     from guard import update
 
@@ -276,18 +293,7 @@ def resume(m, root, ticket):
     original = m.call("thread/read", dict(threadId=THREAD, includeTurns=False))["thread"]
     if original["id"] != THREAD or Path(original["cwd"]) != WORK:
         return "workspace changed"
-    hooks = m.call("hooks/list", dict(cwds=[str(WORK)]))["data"][0]
-    expected = read(root / "install.json").get("command")
-    if not expected:
-        return "guard unavailable"
-    verified = {
-        h["eventName"]
-        for h in hooks["hooks"]
-        if h["enabled"]
-        and h["trustStatus"] == "trusted"
-        and h.get("command") == expected
-    }
-    if not {"preModelRequest", "preToolUse", "userPromptSubmit"} <= verified:
+    if any(value != "trusted" for value in hook_states(m, root).values()):
         return "guard unavailable"
     info = m.call(
         "thread/resume", dict(threadId=THREAD, excludeTurns=True, cwd=str(WORK))

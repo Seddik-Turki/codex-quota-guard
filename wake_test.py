@@ -280,3 +280,41 @@ with tempfile.TemporaryDirectory() as folder:
     run_exclusive(second, turn, calls.append)
     assert calls == [turn, turn] and not (second / "pending.json").exists()
 print("PASS priority, cross-process exclusion, retained queue, custom reserve and missing policy")
+
+# A running monitor and a good sample alone do not prove hook coverage.
+import os
+from guard import diagnose
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder) / THREAD
+    root.mkdir()
+    (root / "gate.py").touch()
+    write(root / "install.json", dict(command=str(root / "gate.py")))
+    fake = Fake()
+    checks, valid = diagnose(fake, root, time.time())
+    assert not valid
+    for event in ("UserPromptSubmit", "PreToolUse", "PreModelRequest"):
+        (root / (event + ".seen")).touch()
+    assert diagnose(fake, root, time.time())[1]
+    assert not diagnose(fake, root, time.time() + 301)[1]
+    os.utime(root / "gate.py", (time.time()+1, time.time()+1))
+    assert not diagnose(fake, root, time.time())[1]
+    os.utime(root / "gate.py", (1, 1))
+    call = fake.call
+    for bad in ("modified", "disabled", "duplicate", "wrong command"):
+        def changed(method, params):
+            data = call(method, params)
+            if method == "hooks/list":
+                hooks = data["data"][0]["hooks"]
+                if bad == "modified":
+                    hooks[0]["trustStatus"] = "modified"
+                elif bad == "disabled":
+                    hooks[0]["enabled"] = False
+                elif bad == "duplicate":
+                    hooks.append(hooks[0])
+                else:
+                    hooks[0]["command"] += ".other"
+            return data
+        fake.call = changed
+        assert not diagnose(fake, root, time.time())[1]
+print("PASS diagnostic requires exact trusted commands and fresh post-install activity")

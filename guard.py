@@ -1,4 +1,5 @@
 import datetime
+from pathlib import Path
 import json
 import msvcrt
 import os
@@ -265,6 +266,49 @@ def monitor():
         time.sleep(12 if state["mode"] == "open" and left <= RESERVE + 10 else 45)
 
 
+def diagnose(m, root, now):
+    """Report evidence from the host and recent real hook invocations."""
+    from wake import WORK, hook_states
+
+    thread = m.call("thread/read", dict(threadId=THREAD, includeTurns=False))["thread"]
+    same = thread["id"] == THREAD and Path(thread["cwd"]) == WORK and WORK.is_dir()
+    checks = {"Workspace": "matches" if same else "changed"}
+    installed = (root / "gate.py").stat().st_mtime
+    valid = same
+    for event, status in hook_states(m, root).items():
+        try:
+            seen = (root / (event + ".seen")).stat().st_mtime
+            recent = installed <= seen and 0 <= now - seen <= 300
+        except OSError:
+            recent = False
+        checks[event] = f"{status}, " + ("seen recently" if recent else "no recent invocation")
+        valid = valid and status == "trusted" and recent
+    return checks, valid
+
+
+def doctor():
+    try:
+        import uuid
+
+        if str(uuid.UUID(THREAD)) != THREAD:
+            raise ValueError()
+        m = Meter()
+        try:
+            checks, valid = diagnose(m, BASE, time.time())
+        finally:
+            m.close()
+        for label, detail in checks.items():
+            print(f"{label}: {detail}")
+        if not valid:
+            print("Protection unverified. Review /hooks, restart Codex and run a harmless tool in this chat.")
+            return 1
+        print("Trusted hooks observed. Check Task Scheduler separately.")
+        return 0 if decision(load(), time.time()) else 1
+    except Exception as exc:
+        print("Protection unverified. Run installed guard.py doctor and check Codex access.", type(exc).__name__)
+        return 1
+
+
 if __name__ == "__main__":
     if sys.argv[1:] and sys.argv[1] == "popup":
         popup(sys.argv[2])
@@ -272,7 +316,10 @@ if __name__ == "__main__":
         monitor()
     else:
         state = load()
-        print("OPEN" if decision(state, time.time()) else "STOP", summary(state))
+        print("Quota OPEN" if decision(state, time.time()) else "Quota STOP", summary(state))
         wake = "off" if (BASE / "disable-wake").exists() else (
             "queued" if (BASE / "pending.json").exists() else "armed")
         print(f"Reserve {RESERVE}% | Priority {PRIORITY} | Auto-resume {wake}")
+        if sys.argv[1:] == ["doctor"]:
+            sys.exit(doctor())
+        print("Use guard.py doctor to check hook trust and recent activity.")
