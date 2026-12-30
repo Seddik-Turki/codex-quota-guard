@@ -51,6 +51,7 @@ def configure(root, hooks, work, resume=False, remove=False, reserve=5, priority
             raise ValueError("Restore the original CODEX_HOME before uninstalling.")
         patch_hooks(hooks, previous["command"], True)
         (root / "disable-wake").touch()
+        (root / "allow-hook-checkpoints").unlink(missing_ok=True)
         (root / "pending.json").unlink(missing_ok=True)
         (root / "progress-turn.txt").unlink(missing_ok=True)
         return
@@ -89,6 +90,7 @@ def configure(root, hooks, work, resume=False, remove=False, reserve=5, priority
     if resume:
         (root / "disable-wake").unlink()
     else:
+        (root / "allow-hook-checkpoints").unlink(missing_ok=True)
         (root / "pending.json").unlink(missing_ok=True)
 
 

@@ -343,3 +343,41 @@ with tempfile.TemporaryDirectory() as folder:
         fake.call = changed
         assert not diagnose(fake, root, time.time())[1]
 print("PASS diagnostic requires exact trusted commands and fresh post-install activity")
+
+# Reproduce a desktop turn that posts a final summary 39 seconds after a hook stop.
+from control import command
+from wake import track, matches
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder) / THREAD
+    root.mkdir()
+    now = int(time.time())
+    write(root / "install.json", dict(command=str(root / "gate.py")))
+    sample(s)
+    action("PreModelRequest")
+    assert "Future" in command(root, "checkpoints")
+    sample(lowstate)
+    assert action("PreToolUse")["continue"] is False
+    ticket = read(root / "pending.json")
+    assert ticket["hookCheckpoint"] is True
+    fake = Fake()
+    fake.status = "completed"
+    fake.end = ticket["at"] + 39
+    sample(recovered)
+    with patch("time.time", return_value=now + 45):
+        assert resume(fake, root, ticket) == "completed" and fake.sent == 1
+        assert not matches(fake, dict(ticket, at=fake.end+1), root)
+        assert not matches(fake, dict(ticket, at=fake.end-181), root)
+        assert not matches(fake, dict(ticket, hookCheckpoint=False), root)
+        fake.goal = dict(threadId=THREAD, status="complete", createdAt=now-60)
+        assert not matches(fake, ticket, root)
+        fake.goal = None
+        action("UserPromptSubmit","changed plans")
+        resume(fake, root, ticket)
+        assert fake.sent == 1
+        track(root, "PreModelRequest", turn, s, True, now)
+        track(root, "PreModelRequest", turn, lowstate, False, now, observed=True)
+        assert not read(root / "pending.json")["hookCheckpoint"]
+        command(root, "stop")
+        command(root, "start")
+        assert not matches(fake, ticket, root)
+print("PASS opted-in hook checkpoint, ordinary completion, changed prompt and cancellation")

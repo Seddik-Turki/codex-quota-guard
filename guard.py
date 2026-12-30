@@ -326,7 +326,8 @@ if __name__ == "__main__":
         print("Quota OPEN" if decision(state, time.time()) else "Quota STOP", summary(state))
         wake = "off" if (BASE / "disable-wake").exists() else (
             "queued" if (BASE / "pending.json").exists() else "armed")
-        print(f"Reserve {RESERVE}% | Priority {PRIORITY} | Auto-resume {wake}")
+        checkpoints = "on" if (BASE / "allow-hook-checkpoints").is_file() else "off"
+        print(f"Reserve {RESERVE}% | Priority {PRIORITY} | Auto-resume {wake} | Hook checkpoints {checkpoints}")
         if sys.argv[1:] == ["doctor"]:
             sys.exit(doctor())
         print("Use guard.py doctor to check hook trust and recent activity.")

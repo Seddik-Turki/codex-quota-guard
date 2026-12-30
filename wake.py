@@ -38,7 +38,7 @@ def write(path, obj):
     os.replace(tmp, path)
 
 
-def track(root, kind, turn, state, go, now):
+def track(root, kind, turn, state, go, now, *, observed=False):
     if root.name != THREAD or (root / "disable-wake").exists():
         return
     pending = root / "pending.json"
@@ -88,6 +88,7 @@ def track(root, kind, turn, state, go, now):
             thread=THREAD,
             turn=turn,
             at=int(now),
+            hookCheckpoint=not observed and (root / "allow-hook-checkpoints").is_file(),
             due=due,
             sequence=(state.get("recovery") or {}).get("sequence", 0),
         ),
@@ -253,7 +254,7 @@ def observe(m, state, root=BASE):
         or (root / "disable-wake").exists()
     ):
         return
-    track(root, "PreModelRequest", turn, state, False, time.time())
+    track(root, "PreModelRequest", turn, state, False, time.time(), observed=True)
     ticket = read(pending)
     if ticket.get("turn") == turn:
         ticket["goal"] = goal[1]
@@ -264,7 +265,7 @@ def observe(m, state, root=BASE):
         )
 
 
-def matches(m, ticket):
+def matches(m, ticket, root=BASE):
     row = latest(m)
     if row.get("id") != ticket["turn"] or not has_ended(row, time.time()):
         return False
@@ -278,6 +279,13 @@ def matches(m, ticket):
             return False
         if row.get("status") == "completed":
             return True
+    if row.get("status") == "completed" and goal is None:
+        # A hook can stop the work even when Codex records a final summary
+        # as a completed turn. A reset or a recent ordinary completion alone
+        # must never start a new request.
+        return (ticket.get("hookCheckpoint") is True
+                and (root / "allow-hook-checkpoints").is_file()
+                and 0 <= row["completedAt"] - ticket["at"] <= 180)
     return row.get("status") in ("interrupted", "failed")
 
 
@@ -304,11 +312,14 @@ def resume(m, root, ticket):
     def current():
         if (root / "disable-wake").exists() or not WORK.is_dir():
             return False
-        if (root / "progress-turn.txt").read_text() != ticket["turn"]:
+        try:
+            if (root / "progress-turn.txt").read_text() != ticket["turn"]:
+                return False
+        except FileNotFoundError:
             return False
         return ready(ticket, read(root / "status.json"), time.time())
 
-    if not current() or not matches(m, ticket):
+    if not current() or not matches(m, ticket, root):
         return "superseded or no interrupted turn"
     original = m.call("thread/read", dict(threadId=THREAD, includeTurns=False))["thread"]
     if original["id"] != THREAD or Path(original["cwd"]) != WORK:
@@ -330,7 +341,7 @@ def resume(m, root, ticket):
     fresh, _ = update(read(root / "status.json"), snapshot, int(now))
     if not ready(ticket, fresh, now):
         return "waiting for confirmed quota"
-    if not matches(m, ticket) or not current() or not ready(ticket, fresh, time.time()):
+    if not matches(m, ticket, root) or not current() or not ready(ticket, fresh, time.time()):
         return "eligibility changed"
     turn = m.call(
         "turn/start",

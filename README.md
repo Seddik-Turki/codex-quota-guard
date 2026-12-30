@@ -28,7 +28,8 @@ Run `doctor` within five minutes of the tool check. It checks the workspace, tru
 
 ## Control the protected session
 
-- `$quota-stop` cancels pending work and disables auto-resume. Quota protection stays on. Use Codex Stop for running work.
+- Optional `$quota-checkpoints` or `python "$dir\control.py" checkpoints` allows a continuation without an active goal if a quota hook blocked an ongoing turn and Codex recorded it as completed within three minutes. A final summary can look like finished work. This option can start one unnecessary turn if the task actually finished. Leave it off to exclude those completions.
+- `$quota-stop` clears checkpoint consent, cancels pending work and disables auto-resume. Quota protection stays on. Use Codex Stop for running work.
 - `$quota-start` enables future recoveries. PowerShell equivalents are `python "$dir\control.py" stop` and `python "$dir\control.py" start`.
 - Uninstall with `.\setup.ps1 -ThreadId $id -Uninstall` and restart Codex. Local diagnostics remain. Stopping only the monitor leaves stale readings that block requests.
 
