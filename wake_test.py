@@ -61,6 +61,9 @@ class Fake:
                 ]
             )
         assert p["threadId"] == THREAD
+        if method == "thread/read":
+            from wake import WORK
+            return dict(thread=dict(id=THREAD, cwd=str(getattr(self, "cwd", WORK))))
         if method == "thread/goal/get":
             return dict(goal=getattr(self, "goal", None))
         if method == "thread/turns/list":
@@ -78,6 +81,8 @@ class Fake:
 with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
     root = Path(folder) / THREAD
     root.mkdir()
+    write(root / 'policy.json', dict(reserve=5, priority=0))
+    write(root / "install.json", dict(command=str(root / "gate.py")))
     state = root / "status.json"
     pending = root / "pending.json"
 
@@ -101,12 +106,29 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
     recovered, _ = update(lowstate, usage(), now + 3)
     with patch("time.time", return_value=now + 4):
         write(state, recovered)
+        from wake import run_exclusive
+        start.side_effect = lambda *a, **kw: run_exclusive(root, turn, lambda _: None)
         launch(recovered, root)
         launch(recovered, root)
         assert start.call_count == 1 and not pending.exists()
         assert start.call_args.args[0][-1] == turn
+        from wake import defer_unsent
+        denied = Fake()
+        denied.allowed = False
+        assert resume(denied, root, ticket) == "waiting for confirmed quota"
+        assert not denied.sent
+        (root / ("attempt-" + turn + ".txt")).touch()
+        defer_unsent(root, turn, ticket)
+        assert read(pending) == ticket
+        run_exclusive(root, turn, lambda _: None)
+        assert not pending.exists()
+        fake = Fake()
+        fake.goal = dict(threadId=THREAD, status="active", createdAt=now+1)
+        resume(fake, root, ticket)
+        assert not fake.sent
         for k, v in [
             ("allowed", False),
+            ("cwd", "different"),
             ("last", "different"),
             ("target", "different"),
             ("status", "completed"),
@@ -133,6 +155,8 @@ print(
 with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
     root = Path(folder) / THREAD
     root.mkdir()
+    write(root / 'policy.json', dict(reserve=5, priority=0))
+    write(root / "install.json", dict(command=str(root / "gate.py")))
     pending = root / "pending.json"
     marker = root / "progress-turn.txt"
 
@@ -176,27 +200,24 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
     assert not (root / "disable-wake").exists()
     assert action("UserPromptSubmit", "$quota-stop")["continue"] is False
     assert (root / "disable-wake").exists()
-    assert action("UserPromptSubmit", "$quota-once check status")["hookSpecificOutput"]
-    assert not action("PreModelRequest") and not action("PreToolUse")
-    assert action("PreModelRequest", tid=str(uuid.uuid4()))["continue"] is False
-    with patch("time.time", return_value=now + 999):
-        assert action("PreModelRequest")["continue"] is False
-    assert action("UserPromptSubmit", "explain $quota-once")["continue"] is False
+    assert action("UserPromptSubmit", "$quota-once check status")["continue"] is False
     assert action("UserPromptSubmit", "$quota-start")["continue"] is False
     assert not (root / "disable-wake").exists()
+    write(root / "override.json", dict(bound=turn, start=now))
     assert action("UserPromptSubmit", "$quota-once")["continue"] is False
-    assert action("UserPromptSubmit", "one request", tid=None)["hookSpecificOutput"]
-    assert not action("PreModelRequest")
-    assert action("UserPromptSubmit", "next request")["continue"] is False
+    for kind in ("UserPromptSubmit", "PreModelRequest", "PreToolUse"):
+        assert action(kind)["continue"] is False
     assert not pending.exists() and not start.called
 print(
-    "PASS early checkpoint, manual pause, closed/replaced goals, controls, override isolation and expiry"
+    "PASS early checkpoint, manual pause, closed/replaced goals, controls, credit overrides rejected"
 )
 
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder) / THREAD
     root.mkdir()
+    write(root / 'policy.json', dict(reserve=5, priority=0))
+    write(root / "install.json", dict(command=str(root / "gate.py")))
     sample(s)
     action("PreModelRequest")
     sample(lowstate)
@@ -217,3 +238,45 @@ with tempfile.TemporaryDirectory() as folder:
     action("PreModelRequest", tid=str(uuid.uuid4()))
     assert not (root / "pending.json").exists()
 print("PASS active goal handoff without a new user prompt, manual replacement")
+
+# Two projects recover together. Exercise Windows byte-range locking across processes.
+import subprocess
+import sys
+from guard import policy, decision
+
+with tempfile.TemporaryDirectory() as folder:
+    first = Path(folder) / str(uuid.uuid4())
+    second = Path(folder) / str(uuid.uuid4())
+    now = int(time.time())
+    for project, priority in [(first, 20), (second, 1)]:
+        project.mkdir()
+        write(project / "install.json", {})
+        assert policy(project)[0] == 100
+        write(project / "policy.json", dict(reserve=15, priority=priority))
+        assert policy(project) == (15, priority)
+        write(project / "pending.json", dict(thread=project.name, turn=turn,
+              at=now-5, sequence=0, due={"primary":now-1}))
+        state = update({}, usage(), now)[0]
+        state.update(thread=project.name, reserve=15, recovery=dict(sequence=1, at=now))
+        write(project / "status.json", state)
+        assert decision(state, now, project.name, 15)
+        state["windows"]["secondary"]["left"] = 15
+        assert not decision(state, now, project.name, 15)
+    calls = []
+    run_exclusive(second, turn, calls.append)
+    assert not calls and (second / "pending.json").exists()
+
+    def competing_process(uid):
+        calls.append(uid)
+        subprocess.run([sys.executable, "-c",
+            "from wake import run_exclusive; from pathlib import Path; import sys; "
+            "run_exclusive(Path(sys.argv[1]),sys.argv[2],lambda _:sys.exit(9))",
+            str(second), uid], cwd=Path(__file__).parent, check=True, timeout=10)
+        assert (second / "pending.json").exists()
+
+    run_exclusive(first, turn, competing_process)
+    run_exclusive(first, turn, calls.append)
+    assert calls == [turn]
+    run_exclusive(second, turn, calls.append)
+    assert calls == [turn, turn] and not (second / "pending.json").exists()
+print("PASS priority, cross-process exclusion, retained queue, custom reserve and missing policy")

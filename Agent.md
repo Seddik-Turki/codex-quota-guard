@@ -16,7 +16,7 @@ After hook review and an app restart, ask for one harmless command in the select
 
 - Run check.py for threshold crossings, reserve, deduplication and unknown usage.
 - Run round_test.py for separate hook invocations, stale samples, delayed recovery and a second session.
-- Run wake_test.py for one launch after recovery, cancellation, a cooperative checkpoint, manual pause, one-turn override expiry, a changed thread, an in-progress or completed turn and denial of a fresh quota check.
+- Run wake_test.py for one launch after recovery, cancellation, a cooperative checkpoint, manual pause, refusal of credit overrides, a changed thread, an in-progress or completed turn and denial of a fresh quota check.
 - Run setup_test.py to verify a temporary installation preserves another hook across reinstall and uninstall.
 
 Never fabricate a live status file. For a naturally occurring interruption, inspect pending.json locally, then look for one claim and a wake result after recovery. If an attempt is ambiguous, inspect the conversation before considering a manual retry. Never delete an attempt record to force a replay.
@@ -30,7 +30,7 @@ Never fabricate a live status file. For a naturally occurring interruption, insp
 
 ## 5. Operator commands
 
-Commands belong to the user. Do not run a paid override on the user's behalf without their explicit instruction. Test them through wake_test.py using temporary paths. In a real chat, `$quota-stop` cancels pending continuation, disables future wakes and clears overrides. It leaves quota enforcement enabled. `$quota-start` allows future wake-ups. `$quota-once <request>` allows one turn for up to 15 minutes. For the PowerShell fallback and time limits see [session controls](README.md#control-the-protected-session).
+Use `$quota-stop` to cancel pending work and disable wakes. Use `$quota-start` to enable future wakes. Quota checks stay enabled. See [session controls](README.md#control-the-protected-session).
 
 ## 6. Report evidence
 

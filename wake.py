@@ -81,7 +81,7 @@ def track(root, kind, turn, state, go, now):
     if pending.exists() and read(pending).get("turn") == turn:
         return
     wins = state["windows"]
-    due = {k: w["reset"] for k, w in wins.items() if w["left"] <= 5}
+    due = {k: w["reset"] for k, w in wins.items() if w["left"] <= state.get("reserve", 5)}
     write(
         pending,
         dict(
@@ -94,10 +94,10 @@ def track(root, kind, turn, state, go, now):
     )
 
 
-def ready(ticket, state, now):
+def ready(ticket, state, now, thread=THREAD, **limits):
     from guard import decision
 
-    if not ticket or ticket.get("thread") != THREAD or not decision(state, now):
+    if not ticket or ticket.get("thread") != thread or not decision(state, now, thread, **limits):
         return False
     rec = state.get("recovery") or {}
     if rec.get("sequence", 0) <= ticket["sequence"] or rec["at"] < ticket["at"]:
@@ -121,8 +121,6 @@ def launch(state, root=BASE):
     claim = root / ("claimed-" + turn + ".json")
     if claim.exists():
         return
-    # Windows rename never replaces an existing claim. Claim before launch, never retry a possible send.
-    os.rename(pending, claim)
     sp.Popen(
         [sys.executable, str(root / "wake.py"), turn],
         cwd=root,
@@ -253,6 +251,8 @@ def matches(m, ticket):
     goal = goal_info(m)
     if goal and goal[0] not in ("active", "usageLimited"):
         return False
+    if goal and "goal" not in ticket:
+        return False
     if "goal" in ticket:
         if not goal or goal[1] != ticket["goal"]:
             return False
@@ -273,13 +273,19 @@ def resume(m, root, ticket):
 
     if not current() or not matches(m, ticket):
         return "superseded or no interrupted turn"
+    original = m.call("thread/read", dict(threadId=THREAD, includeTurns=False))["thread"]
+    if original["id"] != THREAD or Path(original["cwd"]) != WORK:
+        return "workspace changed"
     hooks = m.call("hooks/list", dict(cwds=[str(WORK)]))["data"][0]
+    expected = read(root / "install.json").get("command")
+    if not expected:
+        return "guard unavailable"
     verified = {
         h["eventName"]
         for h in hooks["hooks"]
         if h["enabled"]
         and h["trustStatus"] == "trusted"
-        and str(root / "gate.py") in h.get("command", "")
+        and h.get("command") == expected
     }
     if not {"preModelRequest", "preToolUse", "userPromptSubmit"} <= verified:
         return "guard unavailable"
@@ -296,7 +302,9 @@ def resume(m, root, ticket):
     snapshot = m.snapshot()
     now = time.time()
     fresh, _ = update(read(root / "status.json"), snapshot, int(now))
-    if not ready(ticket, fresh, now) or not current() or not matches(m, ticket):
+    if not ready(ticket, fresh, now):
+        return "waiting for confirmed quota"
+    if not matches(m, ticket) or not current() or not ready(ticket, fresh, time.time()):
         return "eligibility changed"
     turn = m.call(
         "turn/start",
@@ -314,10 +322,69 @@ def resume(m, root, ticket):
             return e[1]
 
 
+def claim_next(root, turn, now):
+    """Called under the shared worker lock. Losing projects keep their tickets."""
+    from guard import policy
+
+    choices = []
+    for folder in root.parent.iterdir():
+        if folder != root and (not folder.is_dir() or not (folder / "install.json").is_file()):
+            continue
+        try:
+            pending = folder / "pending.json"
+            if not pending.is_file() or (folder / "disable-wake").exists():
+                continue
+            ticket = read(pending)
+            uid = str(uuid.UUID(ticket["turn"]))
+            if type(ticket["at"]) is not int or ticket["turn"] != uid:
+                continue
+            if (folder / ("claimed-" + uid + ".json")).exists():
+                continue
+            reserve, priority = policy(folder)
+            if ready(ticket, read(folder / "status.json"), now, folder.name, reserve=reserve):
+                choices.append((-priority, ticket["at"], folder.name, uid))
+        except (ValueError, KeyError, TypeError, OSError, AttributeError):
+            continue
+    if not choices or min(choices)[2:] != (root.name, turn):
+        return False
+    # On Windows rename cannot overwrite an existing claim.
+    claim = root / ("claimed-" + turn + ".json")
+    os.rename(root / "pending.json", claim)
+    return read(claim).get("turn") == turn
+
+
+def run_exclusive(root, turn, run):
+    import msvcrt
+
+    with (root.parent / "recovery.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return
+        if claim_next(root, turn, time.time()):
+            run(turn)
+
+
 def main():
     if not (BASE / "workspace.txt").is_file() or str(uuid.UUID(THREAD)) != THREAD:
         return
-    turn = str(uuid.UUID(sys.argv[1]))
+    run_exclusive(BASE, str(uuid.UUID(sys.argv[1])), run_claim)
+
+
+def defer_unsent(root, turn, ticket):
+    """Only for an explicit pre-send denial. Never retry an ambiguous RPC."""
+    if (root / "disable-wake").exists() or (root / "pending.json").exists():
+        return
+    if (root / "progress-turn.txt").read_text() != turn:
+        return
+    claim = root / ("claimed-" + turn + ".json")
+    if read(claim) == ticket:
+        (root / ("attempt-" + turn + ".txt")).unlink()
+        os.rename(claim, root / "pending.json")
+
+
+def run_claim(turn):
     claim = BASE / ("claimed-" + turn + ".json")
     ticket = read(claim)
     if ticket.get("turn") != turn or ticket.get("thread") != THREAD:
@@ -332,6 +399,8 @@ def main():
         m = Worker()
         try:
             status = resume(m, BASE, ticket)
+            if status == "waiting for confirmed quota":
+                defer_unsent(BASE, turn, ticket)
         finally:
             m.close()
     except Exception as exc:

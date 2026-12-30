@@ -43,7 +43,7 @@ def patch_hooks(path, command, remove=False):
     os.replace(tmp, path)
 
 
-def configure(root, hooks, work, resume=False, remove=False):
+def configure(root, hooks, work, resume=False, remove=False, reserve=5, priority=0):
     manifest = root / "install.json"
     if remove:
         previous = json.loads(manifest.read_text(encoding="utf8"))
@@ -58,6 +58,8 @@ def configure(root, hooks, work, resume=False, remove=False):
         raise FileExistsError(
             "Unmanaged installation already exists. Refusing to overwrite."
         )
+    if not 5 <= reserve <= 99 or not 0 <= priority <= 100:
+        raise ValueError("Invalid reserve or priority")
     work = work.resolve(strict=True)
     if not work.is_dir():
         raise ValueError("Workspace must be a directory")
@@ -76,7 +78,12 @@ def configure(root, hooks, work, resume=False, remove=False):
     for name in MODULES:
         shutil.copyfile(SOURCE / name, root / name)
     (root / "workspace.txt").write_text(str(work), encoding="utf8")
+    policy = root / "policy.json"
+    temp = policy.with_suffix(".tmp")
+    temp.write_text(json.dumps(dict(reserve=reserve, priority=priority)))
+    os.replace(temp, policy)
     patch_hooks(hooks, command)
+    (root / "override.json").unlink(missing_ok=True)
     if resume:
         (root / "disable-wake").unlink()
     else:
@@ -89,6 +96,8 @@ if __name__ == "__main__":
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--remove", action="store_true")
+    parser.add_argument("--reserve", type=int, default=5)
+    parser.add_argument("--priority", type=int, default=0)
     a = parser.parse_args()
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     configure(
@@ -97,4 +106,6 @@ if __name__ == "__main__":
         a.workspace,
         a.resume,
         a.remove,
+        a.reserve,
+        a.priority,
     )

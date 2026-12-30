@@ -22,7 +22,8 @@ with tempfile.TemporaryDirectory() as temp:
     configure(root, file, work)
     assert (root / "disable-wake").exists()
     assert all((root / f).is_file() for f in MODULES)
-    configure(root, file, work, resume=True)
+    configure(root, file, work, resume=True, reserve=15, priority=25)
+    assert json.loads((root / "policy.json").read_bytes()) == dict(reserve=15, priority=25)
     assert not (root / "disable-wake").exists()
     hooks = json.loads(file.read_bytes())["hooks"]
     for event in EVENTS:

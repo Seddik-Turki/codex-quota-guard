@@ -3,6 +3,8 @@ param(
     [Guid]$ThreadId = $env:CODEX_THREAD_ID,
     [string]$Workspace = (Get-Location).Path,
     [switch]$AutoResume,
+    [ValidateRange(5,99)][int]$Reserve = 5,
+    [ValidateRange(0,100)][int]$Priority = 0,
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +34,7 @@ if ($Uninstall) {
 & $python -c "import tkinter, sys; assert sys.version_info >= (3, 10)"
 if ($LASTEXITCODE -ne 0) { throw 'Use Python 3.10+ with Tk.' }
 $work = (Resolve-Path -LiteralPath $Workspace).Path
-$options = @()
+$options = @('--reserve', "$Reserve", '--priority', "$Priority")
 if ($AutoResume) { $options += '--resume' }
 if ($old) { Stop-ScheduledTask -TaskName $task }
 try {

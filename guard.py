@@ -10,7 +10,24 @@ from meter import BASE, Meter
 
 STATE = BASE / "status.json"
 THREAD = BASE.name
-RESERVE = 5
+
+
+def policy(root=BASE):
+    try:
+        config = json.loads((root / "policy.json").read_bytes())
+        reserve, priority = config["reserve"], config["priority"]
+        if (type(reserve) is int and 5 <= reserve <= 99
+                and type(priority) is int and 0 <= priority <= 100):
+            return reserve, priority
+    except FileNotFoundError:
+        if not (root / "install.json").exists():
+            return 5, 0
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return 100, 0  # Invalid installation blocks all requests.
+
+
+RESERVE, PRIORITY = policy()
 WINDOWS = {"primary": (300, "5-hour"), "secondary": (10080, "Weekly")}
 
 
@@ -32,6 +49,8 @@ def stamp(t):
 
 
 def update(prev, r, now):
+    if not isinstance(prev, dict):
+        prev = {}
     events = []
     waiting = prev.get("waitingForQuota", False) or prev.get("mode") in (
         "reserve",
@@ -39,7 +58,10 @@ def update(prev, r, now):
     )
     resets = []
     old = prev.get("windows", {})
-    data = dict(thread=THREAD, checked=now, mode="unknown", windows=old)
+    if not isinstance(old, dict) or not all(isinstance(v, dict) and "left" in v
+                                            and "reset" in v and "local" in v for v in old.values()):
+        old = {}
+    data = dict(thread=THREAD, checked=now, mode="unknown", windows=old, reserve=RESERVE, priority=PRIORITY)
     try:
         if type(r.get("allowed")) is not bool or type(r.get("blocked")) is not bool:
             raise ValueError()
@@ -108,7 +130,7 @@ def update(prev, r, now):
         if mode == "limit":
             events.append("Included usage blocked. Wait for confirmed recovery.")
         if mode == "reserve":
-            events.append("5% safety margin reached. Guard requests a pause.")
+            events.append(f"{RESERVE}% safety margin reached. Guard requests a pause.")
         if mode == "open" and not waiting:
             events.append(
                 "Included usage confirmed. Work can continue."
@@ -118,14 +140,17 @@ def update(prev, r, now):
     return data, events
 
 
-def decision(state, now):
+def decision(state, now, thread=THREAD, reserve=RESERVE):
     try:
         return (
-            state["thread"] == THREAD
+            state["thread"] == thread
+            and state.get("reserve", 5) == reserve
+            and type(state["checked"]) in (int, float)
             and 0 <= now - state["checked"] <= 80
             and state["mode"] == "open"
             and all(
-                state["windows"][k]["left"] > RESERVE
+                reserve < state["windows"][k]["left"] <= 100
+                and type(state["windows"][k]["reset"]) is int
                 and state["windows"][k]["reset"] > now
                 for k in WINDOWS
             )
@@ -136,7 +161,7 @@ def decision(state, now):
 
 def summary(state):
     return "     ".join(
-        label + " " + str(state["windows"][k]["left"]) + "% left"
+        label + " " + str(state["windows"][k]["left"]) + "% left until " + state["windows"][k]["local"]
         for k, (_, label) in WINDOWS.items()
         if k in state["windows"]
     )
@@ -237,7 +262,7 @@ def monitor():
                 ),
             )
         left = min([w["left"] for w in state["windows"].values()] or [100])
-        time.sleep(12 if state["mode"] == "open" and left <= 15 else 45)
+        time.sleep(12 if state["mode"] == "open" and left <= RESERVE + 10 else 45)
 
 
 if __name__ == "__main__":
@@ -248,3 +273,6 @@ if __name__ == "__main__":
     else:
         state = load()
         print("OPEN" if decision(state, time.time()) else "STOP", summary(state))
+        wake = "off" if (BASE / "disable-wake").exists() else (
+            "queued" if (BASE / "pending.json").exists() else "armed")
+        print(f"Reserve {RESERVE}% | Priority {PRIORITY} | Auto-resume {wake}")
