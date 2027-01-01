@@ -402,8 +402,11 @@ def hook_states(m, root):
 def resume(m, root, ticket):
     from guard import update
 
+    desktop = (root / "desktop-handoff").is_file()
+
     def current():
-        if (root / "disable-wake").exists() or not WORK.is_dir():
+        if ((root / "disable-wake").exists() or not WORK.is_dir()
+                or desktop != (root / "desktop-handoff").is_file()):
             return False
         try:
             if "arm" in ticket:
@@ -424,16 +427,20 @@ def resume(m, root, ticket):
         return "workspace changed"
     if any(value != "trusted" for value in hook_states(m, root).values()):
         return "guard unavailable"
-    info = m.call(
-        "thread/resume", dict(threadId=THREAD, excludeTurns=True, cwd=str(WORK))
-    )
-    t = info["thread"]
-    if (
-        t["id"] != THREAD
-        or t["status"]["type"] != "idle"
-        or info["modelProvider"] != "openai"
-    ):
-        return "session unavailable"
+    if desktop:
+        if original.get("status", {}).get("type") not in ("idle", "notLoaded"):
+            return "session unavailable"
+    else:
+        info = m.call(
+            "thread/resume", dict(threadId=THREAD, excludeTurns=True, cwd=str(WORK))
+        )
+        t = info["thread"]
+        if (
+            t["id"] != THREAD
+            or t["status"]["type"] != "idle"
+            or info["modelProvider"] != "openai"
+        ):
+            return "session unavailable"
     snapshot = m.snapshot()
     now = time.time()
     fresh, _ = update(read(root / "status.json"), snapshot, int(now))
@@ -441,6 +448,10 @@ def resume(m, root, ticket):
         return "waiting for confirmed quota"
     if not matches(m, ticket, root) or not current() or not ready(ticket, fresh, time.time()):
         return "eligibility changed"
+    if desktop:
+        # Only navigate. A second app-server resuming the thread locks Desktop.
+        os.startfile("codex://threads/" + THREAD)
+        return "Desktop handoff requested. Send a message in the chat to continue."
     task = ("explicitly marked for quota recovery" if "arm" in ticket
             else "that the quota guard interrupted")
     turn = m.call(
@@ -454,8 +465,17 @@ def resume(m, root, ticket):
         root / "wake-result.json",
         dict(at=int(time.time()), status="started", turn=turn["id"]),
     )
+    interrupted = False
     while True:
-        e = m.finished.get()
+        try:
+            e = m.finished.get(timeout=1)
+        except queue.Empty:
+            request = root / "takeover.json"
+            if not interrupted and read(request).get("turn") == turn["id"]:
+                m.call("turn/interrupt", dict(threadId=THREAD, turnId=turn["id"]))
+                interrupted = True
+                request.unlink(missing_ok=True)
+            continue
         if not e:
             return "needs attention"
         if e[0] == turn["id"]:

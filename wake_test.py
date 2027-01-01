@@ -466,3 +466,77 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
         command(root, "stop")
         assert not (root / ARMED).exists() and not pending.exists()
 print("PASS armed summary, confirmed early refill of both windows, one-shot, in-flight turn, new prompt and pause")
+
+with tempfile.TemporaryDirectory() as folder, patch("wake.os.startfile") as navigate:
+    root = Path(folder) / THREAD
+    root.mkdir()
+    write(root / "install.json", dict(command=str(root / "gate.py")))
+    command(root, "stop")
+    command(root, "desktop")
+    assert (root / "disable-wake").exists()
+    command(root, "start")
+    track(root, "PreModelRequest", turn, s, True, now)
+    track(root, "PreToolUse", turn, lowstate, False, now)
+    ticket = read(root / "pending.json")
+    fake = Fake()
+    call = fake.call
+    host_status = "active"
+
+    def desktop_call(method, params):
+        assert method not in ("thread/resume", "turn/start")
+        response = call(method, params)
+        if method == "thread/read":
+            response["thread"]["status"] = dict(type=host_status)
+        return response
+
+    fake.call = desktop_call
+    with patch("time.time", return_value=now + 10):
+        sample(recovered)
+        assert resume(fake, root, ticket) == "session unavailable"
+        host_status = "notLoaded"
+        fake.allowed = False
+        assert resume(fake, root, ticket) == "waiting for confirmed quota"
+        fake.allowed = True
+        sample(dict(recovered, checked=now - 100))
+        resume(fake, root, ticket)
+        navigate.assert_not_called()
+        sample(recovered)
+        assert "Desktop handoff" in resume(fake, root, ticket)
+        navigate.assert_called_once_with("codex://threads/" + THREAD)
+        action("UserPromptSubmit", "new prompt")
+        resume(fake, root, ticket)
+        assert navigate.call_count == 1 and fake.sent == 0
+        command(root, "background")
+        assert not (root / "desktop-handoff").exists()
+print("PASS Desktop handoff without thread ownership, preserved pause, active chat, stale quota and cancellation")
+
+with tempfile.TemporaryDirectory() as folder, patch("time.time", return_value=now + 10):
+    root = Path(folder) / THREAD
+    root.mkdir()
+    write(root / "install.json", dict(command=str(root / "gate.py")))
+    sample(recovered)
+    track(root, "PreModelRequest", turn, s, True, now)
+    track(root, "PreToolUse", turn, lowstate, False, now)
+    assert "No active" in command(root, "takeover")
+    fake = Fake()
+    call = fake.call
+    interrupts = []
+
+    def interrupt_call(method, params):
+        if method == "turn/interrupt":
+            interrupts.append(params)
+            return {}
+        return call(method, params)
+
+    def poll(timeout):
+        if not interrupts:
+            assert "Requested" in command(root, "takeover")
+            raise queue.Empty
+        return ("new", "interrupted")
+
+    fake.call = interrupt_call
+    fake.finished.get = poll
+    assert resume(fake, root, read(root / "pending.json")) == "interrupted"
+    assert interrupts == [dict(threadId=THREAD, turnId="new")]
+    assert not (root / "takeover.json").exists() and not (root / "disable-wake").exists()
+print("PASS takeover interrupts only the worker's own turn and preserves future recovery")
