@@ -18,11 +18,18 @@ WORK = (
     else BASE
 )
 PROMPT = (
-    "Automatic quota recovery. Resume only the unfinished task "
-    "that the quota guard interrupted in this conversation. Follow the latest user instructions. "
+    "Follow the latest user instructions. "
     "Check existing progress before acting. Do not repeat completed actions, restart paused tasks, "
     "revive cancelled goals or work on other projects. If there is no unfinished authorized work, stop."
 )
+ARMED = "armed-recovery.json"
+
+
+def prompt_revision(root):
+    try:
+        return (root / "UserPromptSubmit.seen").stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
 
 
 def read(path):
@@ -43,6 +50,7 @@ def track(root, kind, turn, state, go, now, *, observed=False):
         return
     pending = root / "pending.json"
     if kind == "UserPromptSubmit":
+        (root / ARMED).unlink(missing_ok=True)
         pending.unlink(missing_ok=True)
         (root / "progress-turn.txt").unlink(missing_ok=True)
         return
@@ -58,6 +66,8 @@ def track(root, kind, turn, state, go, now, *, observed=False):
             pending.unlink(missing_ok=True)
         active.write_text(turn)
         return
+    if read(root / ARMED).get("turn") == turn:
+        return  # Only the monitor can record the cutoff for an explicitly armed turn.
     if state.get("thread") != THREAD or state.get("mode") not in ("reserve", "limit"):
         return
     if not 0 <= now - state["checked"] <= 80:
@@ -96,17 +106,26 @@ def track(root, kind, turn, state, go, now, *, observed=False):
 
 
 def ready(ticket, state, now, thread=THREAD, **limits):
-    from guard import decision
+    from guard import WINDOWS, decision
 
     if not ticket or ticket.get("thread") != thread or not decision(state, now, thread, **limits):
         return False
     rec = state.get("recovery") or {}
     if rec.get("sequence", 0) <= ticket["sequence"] or rec["at"] < ticket["at"]:
         return False
+    if "arm" in ticket and rec.get("restored") is not True:
+        return False
     if not ticket["due"] and not (rec.get("restored") or rec.get("windows")):
         return False
     return all(
-        now >= old and state["windows"][k]["reset"] > old
+        state["windows"][k]["reset"] > old
+        and (
+            now >= old
+            # The service can replace a window before its estimated reset.
+            # Require the replacement window to have started since the cutoff.
+            or ("arm" in ticket and ticket["at"] <=
+                state["windows"][k]["reset"] - WINDOWS[k][0] * 60 <= rec["at"])
+        )
         for k, old in ticket["due"].items()
     )
 
@@ -126,8 +145,7 @@ def confirm_end(m, state, root=BASE):
     ticket = read(root / "pending.json")
     if not ready(ticket, state, time.time()):
         return
-    row = latest(m)
-    if row.get("id") == ticket["turn"] and has_ended(row, time.time()):
+    if matches(m, ticket, root):
         state["endedTurn"] = ticket["turn"]
 
 
@@ -195,11 +213,81 @@ def goal_info(m):
     return (g["status"], g["createdAt"])
 
 
+def arm(m, root):
+    """Explicitly authorize one future recovery for the current turn."""
+    if (root / "disable-wake").exists() or (root / "pending.json").exists():
+        raise ValueError("Auto-resume must be enabled with no queued recovery.")
+    revision = prompt_revision(root)
+    original = m.call("thread/read", dict(threadId=THREAD, includeTurns=False))["thread"]
+    if original["id"] != THREAD or Path(original["cwd"]) != WORK or not WORK.is_dir():
+        raise ValueError("Configured thread or workspace changed.")
+    if any(value != "trusted" for value in hook_states(m, root).values()):
+        raise ValueError("The three quota hooks must be trusted.")
+    row = latest(m)
+    turn = str(uuid.UUID(row["id"]))
+    goal = goal_info(m)
+    if goal and goal[0] not in ("active", "usageLimited"):
+        raise ValueError("The goal is paused, blocked or closed.")
+    if revision != prompt_revision(root) or latest(m).get("id") != turn:
+        raise ValueError("The conversation changed while arming.")
+    if (root / ("claimed-" + turn + ".json")).exists():
+        raise ValueError("This turn already has a recovery claim.")
+    write(root / ARMED, dict(
+        token=uuid.uuid4().hex, turn=turn, goal=goal[1] if goal else None,
+        at=time.time(), prompt=revision, ended=has_ended(row, time.time()),
+    ))
+
+
+def armed_matches(m, root, armed, turn):
+    if (armed.get("turn") != turn or armed["prompt"] != prompt_revision(root)
+            or (root / "disable-wake").exists()
+            or (root / ("cancelled-arm-" + armed["token"])).exists()):
+        return False
+    goal = goal_info(m)
+    if goal is None:
+        return armed["goal"] is None
+    return goal[0] in ("active", "usageLimited") and goal[1] == armed["goal"]
+
+
+def observe_armed(m, state, root, armed):
+    pending = root / "pending.json"
+    turn = armed["turn"]
+    cancelled = root / ("cancelled-arm-" + armed["token"])
+    if cancelled.exists() or (root / ("claimed-" + turn + ".json")).exists():
+        return
+    row = latest(m)
+    if row.get("id") != turn or not armed_matches(m, root, armed, turn):
+        cancelled.touch()
+        return
+    now = time.time()
+    # A turn armed while running without a goal can finish normally before
+    # quota runs low. Only an explicitly marked summary can predate the cutoff.
+    if (not pending.exists() and armed["goal"] is None and not armed["ended"]
+            and has_ended(row, now) and row["completedAt"] <= state["checked"]):
+        cancelled.touch()
+        return
+    if (pending.exists() or state["mode"] not in ("limit", "reserve")
+            or state.get("thread") != THREAD
+            or not max(now - 80, armed["at"]) <= state["checked"] <= now
+            or read(root / ARMED) != armed):
+        return
+    write(pending, dict(
+        thread=THREAD, turn=turn, arm=armed["token"], at=state["checked"],
+        sequence=(state.get("recovery") or {}).get("sequence", 0),
+        due={key: w["reset"] for key, w in state["windows"].items()
+             if w["left"] <= state["reserve"]},
+    ))
+
+
 def observe(m, state, root=BASE):
     """Capture an active goal at cutoff even when no subsequent hook runs."""
     if root.name != THREAD or (root / "disable-wake").exists() or not m:
         return
     pending = root / "pending.json"
+    armed = read(root / ARMED)
+    if armed:
+        observe_armed(m, state, root, armed)
+        return
     if state.get("mode") not in ("limit", "reserve"):
         return
     if pending.exists():
@@ -269,6 +357,11 @@ def matches(m, ticket, root=BASE):
     row = latest(m)
     if row.get("id") != ticket["turn"] or not has_ended(row, time.time()):
         return False
+    if "arm" in ticket:
+        armed = read(root / ARMED)
+        return armed.get("token") == ticket["arm"] and armed_matches(
+            m, root, armed, row["id"]
+        )
     goal = goal_info(m)
     if goal and goal[0] not in ("active", "usageLimited"):
         return False
@@ -313,7 +406,12 @@ def resume(m, root, ticket):
         if (root / "disable-wake").exists() or not WORK.is_dir():
             return False
         try:
-            if (root / "progress-turn.txt").read_text() != ticket["turn"]:
+            if "arm" in ticket:
+                armed = read(root / ARMED)
+                if (armed.get("token") != ticket["arm"]
+                        or armed["prompt"] != prompt_revision(root)):
+                    return False
+            elif (root / "progress-turn.txt").read_text() != ticket["turn"]:
                 return False
         except FileNotFoundError:
             return False
@@ -343,9 +441,14 @@ def resume(m, root, ticket):
         return "waiting for confirmed quota"
     if not matches(m, ticket, root) or not current() or not ready(ticket, fresh, time.time()):
         return "eligibility changed"
+    task = ("explicitly marked for quota recovery" if "arm" in ticket
+            else "that the quota guard interrupted")
     turn = m.call(
         "turn/start",
-        dict(threadId=THREAD, input=[dict(type="text", text=PROMPT, text_elements=[])]),
+        dict(threadId=THREAD, input=[dict(
+            type="text", text=f"Automatic quota recovery. Resume only the unfinished task "
+            f"{task} in this conversation. {PROMPT}", text_elements=[],
+        )]),
     )["turn"]
     write(
         root / "wake-result.json",
@@ -414,7 +517,11 @@ def defer_unsent(root, turn, ticket):
     """Only for an explicit pre-send denial. Never retry an ambiguous RPC."""
     if (root / "disable-wake").exists() or (root / "pending.json").exists():
         return
-    if (root / "progress-turn.txt").read_text() != turn:
+    if "arm" in ticket:
+        armed = read(root / ARMED)
+        if armed.get("token") != ticket["arm"] or armed["prompt"] != prompt_revision(root):
+            return
+    elif (root / "progress-turn.txt").read_text() != turn:
         return
     claim = root / ("claimed-" + turn + ".json")
     if read(claim) == ticket:

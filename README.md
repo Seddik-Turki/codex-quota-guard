@@ -28,6 +28,7 @@ Run `doctor` within five minutes of the tool check. It checks the workspace, tru
 
 ## Control the protected session
 
+- Run `python "$dir\control.py" arm` to mark the latest turn as unfinished and opt in to one automatic continuation after a future confirmed cutoff and recovery. Use this after a handoff summary if the task still needs work. An in-flight turn without an active goal must reach the cutoff before it finishes. An ordinary completion before the cutoff cancels that arm. A new prompt, a different turn or an observed goal pause, replacement or completion cancels it too.
 - Optional `$quota-checkpoints` or `python "$dir\control.py" checkpoints` allows a continuation without an active goal if a quota hook blocked an ongoing turn and Codex recorded it as completed within three minutes. A final summary can look like finished work. This option can start one unnecessary turn if the task actually finished. Leave it off to exclude those completions.
 - `$quota-stop` clears checkpoint consent, cancels pending work and disables auto-resume. Quota protection stays on. Use Codex Stop for running work.
 - `$quota-start` enables future recoveries. PowerShell equivalents are `python "$dir\control.py" stop` and `python "$dir\control.py" start`.
@@ -37,7 +38,7 @@ Run `doctor` within five minutes of the tool check. It checks the workspace, tru
 
 A hook requests a stop when either window reaches the reserve (5–99%), included usage is blocked or the sample is unknown or older than 80 seconds. The monitor polls every 45 seconds, or 12 near the cutoff. An outage alone never queues work. Keep Windows awake and signed in.
 
-Only a recorded quota interruption can trigger a continuation. The worker checks actual recovery, the original thread, workspace, goal, hook trust and fresh usage. A new prompt cancels the queue. Paused, blocked, replaced and completed goals are ineligible. A fresh quota denial before sending can requeue. Ambiguous attempts require manual review.
+A recorded quota interruption or a confirmed cutoff for an explicitly armed turn can queue a continuation. The worker checks actual recovery, the original thread, workspace, goal, hook trust and fresh usage. A new prompt cancels the queue. Paused, blocked, replaced and completed goals are ineligible. A fresh quota denial before sending can requeue. Ambiguous attempts require manual review.
 
 Updated installations under the same Windows profile serialize automatic turns. Among ready tickets, higher priority (0–100) wins, then the oldest ticket. A running worker keeps its place. Manual sessions, other devices and scheduled jobs are outside this lock. Disable overlapping automations. A scheduled prompt could use quota before it can run a meter check.
 

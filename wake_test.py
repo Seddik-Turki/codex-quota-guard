@@ -381,3 +381,88 @@ with tempfile.TemporaryDirectory() as folder:
         command(root, "start")
         assert not matches(fake, ticket, root)
 print("PASS opted-in hook checkpoint, ordinary completion, changed prompt and cancellation")
+
+# The summary can predate the first low poll, and a refill can move a reset
+# forward before the formerly advertised deadline (including a weekly reset).
+from wake import ARMED, arm
+
+with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
+    root = Path(folder) / THREAD
+    root.mkdir()
+    write(root / "policy.json", dict(reserve=5, priority=0))
+    write(root / "install.json", dict(command=str(root / "gate.py")))
+    fake = Fake()
+    fake.status = "completed"
+    fake.end = now + 2
+    low = update(s, usage(4, 0), now + 4)[0]
+    replacement = usage(93, 100)
+    reset = now + 61
+    replacement["primary"]["resetsAt"] = reset + 300 * 60
+    replacement["secondary"]["resetsAt"] = reset + 10080 * 60
+    unknown = update(low, {}, now + 20)[0]
+    full = update(unknown, replacement, reset)[0]
+    pending = root / "pending.json"
+    with patch("time.time", return_value=now + 1):
+        arm(fake, root)
+        observe(fake, s, root)
+        assert not pending.exists()
+    with patch("time.time", return_value=now + 5):
+        sample(low)
+        observe(fake, low, root)
+        assert not pending.exists()  # Armed while live, then finished before cutoff.
+        arm(fake, root)  # Explicitly declare the completed summary unfinished.
+    low = dict(low, checked=now + 6)
+    with patch("time.time", return_value=now + 7):
+        observe(fake, low, root)
+        ticket = read(pending)
+        assert ticket["arm"] and set(ticket["due"]) == {"primary", "secondary"}
+        assert not ready(ticket, low, now + 7)
+    with patch("time.time", return_value=reset + 1):
+        assert not ready(ticket, unknown, reset + 1)
+        assert not ready(ticket, update(low, usage(93, 5), reset)[0], reset + 1)
+        assert not ready(ticket, dict(full, recovery=dict(full["recovery"], restored=False)), reset + 1)
+        assert not ready(ticket, full, reset + 81)
+        assert ready(ticket, full, reset + 1)
+        sample(full)
+        fake.snapshot = lambda: replacement
+        for bad in ("inProgress", "interrupted"):
+            fake.status, fake.end = bad, None
+            confirm_end(fake, full, root)
+            launch(full, root)
+            assert not start.called
+        fake.status, fake.end = "completed", now + 2
+        fake.goal = dict(threadId=THREAD, status="complete", createdAt=now - 100)
+        assert not matches(fake, ticket, root)
+        fake.goal = None
+        fake.last = "different"
+        assert not matches(fake, ticket, root)
+        fake.last = turn
+        fake.allowed = False
+        fake.snapshot = lambda: usage(ok=False)
+        assert resume(fake, root, ticket) == "waiting for confirmed quota"
+        assert not fake.sent
+        fake.snapshot = lambda: replacement
+        confirm_end(fake, full, root)
+        sample(full)
+        start.side_effect = lambda *a, **kw: run_exclusive(
+            root, turn, lambda _: resume(fake, root, ticket)
+        )
+        launch(full, root)
+        launch(full, root)
+        assert start.call_count == fake.sent == 1 and not pending.exists()
+        action("UserPromptSubmit", "new instruction")
+        assert not (root / ARMED).exists() and not matches(fake, ticket, root)
+    (root / ("claimed-" + turn + ".json")).unlink()
+    fake.goal = dict(threadId=THREAD, status="active", createdAt=now - 100)
+    with patch("time.time", return_value=now + 1):
+        arm(fake, root)
+    with patch("time.time", return_value=now + 7):
+        observe(fake, low, root)
+        ticket = read(pending)
+        fake.goal["status"] = "paused"
+        observe(fake, low, root)
+        fake.goal["status"] = "active"
+        assert not matches(fake, ticket, root)
+        command(root, "stop")
+        assert not (root / ARMED).exists() and not pending.exists()
+print("PASS armed summary, confirmed early refill of both windows, one-shot, in-flight turn, new prompt and pause")

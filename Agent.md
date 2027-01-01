@@ -17,6 +17,7 @@ After hook review and an app restart, ask for one harmless command in the select
 - Run check.py for threshold crossings, reserve, deduplication and unknown usage.
 - Run round_test.py for separate hook invocations, stale samples, delayed recovery and a second session.
 - Run wake_test.py for one launch after recovery, cancellation, a cooperative checkpoint, manual pause, refusal of credit overrides, a changed thread, an in-progress or completed turn and denial of a fresh quota check.
+- The same test arms an explicitly unfinished summary, confirms a cutoff in both windows and accepts an early refill only after the service replaces those windows. It also checks that a turn finishing before the cutoff loses an arm set while it was running without a goal.
 - Run setup_test.py to verify a temporary installation preserves another hook across reinstall and uninstall.
 
 Never fabricate a live status file. For a naturally occurring interruption, inspect pending.json locally, then look for one claim and a wake result after recovery. If an attempt is ambiguous, inspect the conversation before considering a manual retry. Never delete an attempt record to force a replay.
@@ -25,6 +26,7 @@ Never fabricate a live status file. For a naturally occurring interruption, insp
 
 1. Check the task and reading timestamp first. A reset popup confirms account recovery only. A model turn requires an eligible ticket.
 2. Check whether automatic resume is enabled and whether the same goal is active. A goal paused by its owner must stay paused. Never restart it to test the guard.
+   For a one-shot arm, inspect `armed-recovery.json` locally. The next confirmed cutoff must occur after the arm. New prompts and changed or closed goals invalidate it. Arm a completed turn only when the user has confirmed that its summary represents unfinished work.
 3. Check the timeline. The fallback watches for a matching turn with recent activity (120 seconds) and a checkpoint ending no more than 60 seconds before the sample. A subsequent automatic turn in the same goal can inherit its ticket. A new user prompt clears it.
 4. After quota recovery, check for `endedTurn` in the current status. A second app-server can show an active desktop turn as interrupted with a missing completion time. The queue waits for a terminal status and a valid `completedAt` timestamp. If the host never supplies one, inspect the conversation and use `$quota-stop` before continuing manually.
 5. Look for a claim, attempt record and wake-result.json. If the worker reports changed eligibility, check the latest turn, goal, workspace, hook trust and fresh usage before asking the operator how to proceed.
