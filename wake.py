@@ -399,14 +399,91 @@ def hook_states(m, root):
     return result
 
 
+def accept_delivery(root, prompt):
+    """Reject a delayed or replayed native submission at UserPromptSubmit."""
+    path = root / "delivery.json"
+    delivery = read(path)
+    if not isinstance(delivery, dict) or not delivery.get("token"):
+        return False
+    now = time.time()
+    if (not prompt.startswith(f"[Quota Guard recovery {delivery['token']}]\n")
+            or not (root / "native-queue").is_file()
+            or (root / "disable-wake").exists()
+            or delivery.get("prompt") != prompt_revision(root)
+            or not 0 <= now - delivery.get("at", 0) <= 120
+            or not ready(delivery.get("ticket"), read(root / "status.json"), now)):
+        return False
+    path.unlink()
+    return True
+
+
+def queue_recovery(m, root, ticket, message, current):
+    """Enqueue only. The Desktop owner drains the queue and runs the turn."""
+    args = dict(threadId=THREAD)
+    if m.call("thread/queue/list", args)["data"]:
+        return "another message is queued"
+    revision = prompt_revision(root)
+    if not matches(m, ticket, root) or not current():
+        return "eligibility changed"
+    token = str(uuid.uuid4())
+    path = root / "delivery.json"
+    write(path, dict(token=token, at=time.time(), prompt=revision, ticket=ticket))
+    text = f"[Quota Guard recovery {token}]\n{message}"
+    result = m.call("thread/queue/add", dict(
+        **args, clientUserMessageId=token,
+        input=[dict(type="text", text=text, text_elements=[])],
+    ))
+    submission = result["queuedSubmission"]
+    if submission["clientUserMessageId"] != token:
+        raise RuntimeError("unexpected queue receipt")
+    uid = submission["id"]
+    write(root / "wake-result.json", dict(at=int(time.time()), status="queued in Desktop"))
+    started = time.monotonic()
+    opened = False
+    while True:
+        rows = m.call("thread/queue/list", args)["data"]
+        if not any(row["id"] == uid for row in rows):
+            break
+        elapsed = time.monotonic() - started
+        if (elapsed >= 90 or len(rows) != 1 or not current()
+                or not matches(m, ticket, root) or revision != prompt_revision(root)):
+            path.unlink(missing_ok=True)
+            m.call("thread/queue/delete", dict(**args, queuedSubmissionId=uid))
+            return "Desktop queue cancelled or timed out"
+        if elapsed >= 15 and not opened:
+            # A loaded chat polls its queue. Open an unloaded one in Desktop.
+            os.startfile("codex://threads/" + THREAD)
+            opened = True
+        time.sleep(1)
+
+    # Keep the cross-project lock through the owner's turn without resuming it.
+    while True:
+        row = latest(m)
+        if row.get("id") != ticket["turn"]:
+            break
+        if time.monotonic() - started > 120:
+            return "queue removed without a confirmed turn"
+        time.sleep(1)
+    turn = row["id"]
+    write(root / "wake-result.json", dict(at=int(time.time()), status="Desktop turn observed", turn=turn))
+    while row.get("id") == turn:
+        if has_ended(row, time.time()):
+            return row["status"]
+        time.sleep(5)
+        row = latest(m)
+    return "Desktop moved to another turn"
+
+
 def resume(m, root, ticket):
     from guard import update
 
     desktop = (root / "desktop-handoff").is_file()
+    native = (root / "native-queue").is_file()
 
     def current():
         if ((root / "disable-wake").exists() or not WORK.is_dir()
-                or desktop != (root / "desktop-handoff").is_file()):
+                or desktop != (root / "desktop-handoff").is_file()
+                or native != (root / "native-queue").is_file()):
             return False
         try:
             if "arm" in ticket:
@@ -427,7 +504,9 @@ def resume(m, root, ticket):
         return "workspace changed"
     if any(value != "trusted" for value in hook_states(m, root).values()):
         return "guard unavailable"
-    if desktop:
+    if native and original.get("modelProvider") != "openai":
+        return "session unavailable"
+    if desktop or native:
         if original.get("status", {}).get("type") not in ("idle", "notLoaded"):
             return "session unavailable"
     else:
@@ -454,11 +533,14 @@ def resume(m, root, ticket):
         return "Desktop handoff requested. Send a message in the chat to continue."
     task = ("explicitly marked for quota recovery" if "arm" in ticket
             else "that the quota guard interrupted")
+    message = (f"Automatic quota recovery. Resume only the unfinished task "
+               f"{task} in this conversation. {PROMPT}")
+    if native:
+        return queue_recovery(m, root, ticket, message, current)
     turn = m.call(
         "turn/start",
         dict(threadId=THREAD, input=[dict(
-            type="text", text=f"Automatic quota recovery. Resume only the unfinished task "
-            f"{task} in this conversation. {PROMPT}", text_elements=[],
+            type="text", text=message, text_elements=[],
         )]),
     )["turn"]
     write(

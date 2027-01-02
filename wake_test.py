@@ -540,3 +540,65 @@ with tempfile.TemporaryDirectory() as folder, patch("time.time", return_value=no
     assert interrupts == [dict(threadId=THREAD, turnId="new")]
     assert not (root / "takeover.json").exists() and not (root / "disable-wake").exists()
 print("PASS takeover interrupts only the worker's own turn and preserves future recovery")
+
+from wake import accept_delivery
+
+for scenario in ("success", "busy", "cancel", "timeout", "stale", "new input"):
+    with tempfile.TemporaryDirectory() as folder, patch("time.time", return_value=now + 10), \
+            patch("wake.os.startfile") as navigate, patch("wake.time.sleep"):
+        root = Path(folder) / THREAD
+        root.mkdir()
+        write(root / "install.json", dict(command=str(root / "gate.py")))
+        command(root, "queue")
+        sample(recovered)
+        track(root, "PreModelRequest", turn, s, True, now)
+        track(root, "PreToolUse", turn, lowstate, False, now)
+        ticket = read(root / "pending.json")
+        fake = Fake()
+        call = fake.call
+        queued = []
+        removed = []
+
+        def queue_call(method, params):
+            assert method not in ("thread/resume", "turn/start", "thread/queue/start")
+            if method == "thread/queue/list":
+                if scenario == "busy":
+                    return dict(data=[dict(id="other")])
+                if not queued:
+                    return dict(data=[])
+                prompt = queued[0]
+                if scenario == "success":
+                    assert not (action("UserPromptSubmit", prompt) or {}).get("stopReason")
+                    assert not accept_delivery(root, prompt)
+                    fake.last = "native"
+                    fake.status = "completed"
+                    return dict(data=[])
+                if scenario == "cancel":
+                    command(root, "stop")
+                elif scenario == "new input":
+                    action("UserPromptSubmit", "new plan")
+                elif scenario == "stale":
+                    sample(dict(recovered, checked=now - 100))
+                return dict(data=[dict(id="ours")])
+            if method == "thread/queue/add":
+                queued.append(params["input"][0]["text"])
+                return dict(queuedSubmission=dict(id="ours", clientUserMessageId=params["clientUserMessageId"]))
+            if method == "thread/queue/delete":
+                removed.append(params["queuedSubmissionId"])
+                return {}
+            response = call(method, params)
+            if method == "thread/read":
+                response["thread"].update(modelProvider="openai", status=dict(type="notLoaded"))
+            return response
+
+        fake.call = queue_call
+        with patch("wake.time.monotonic", side_effect=[0, 16, 91]):
+            result = resume(fake, root, ticket)
+        if scenario == "busy":
+            assert not queued and not removed
+        elif scenario == "success":
+            assert result == "completed" and len(queued) == 1 and not removed
+        else:
+            assert removed == ["ours"] and not accept_delivery(root, queued[0])
+        assert navigate.call_count == int(scenario == "timeout")
+print("PASS native Desktop queue, no ownership transfer, replay, busy chat, stop, timeout, stale usage and new input")

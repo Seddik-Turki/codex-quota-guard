@@ -15,8 +15,14 @@ def command(root, action):
             return "No active Guard recovery to interrupt."
         write(root / "takeover.json", dict(turn=result["turn"]))
         return "Requested release of the recovery turn. Retry in Desktop once it stops."
-    if action in ("desktop", "background"):
+    if action in ("desktop", "background", "queue"):
         mode = root / "desktop-handoff"
+        native = root / "native-queue"
+        if action == "queue":
+            native.touch()
+            mode.unlink(missing_ok=True)
+            return "Automatic recovery uses the original chat's Desktop queue. The current pause setting is preserved."
+        native.unlink(missing_ok=True)
         if action == "desktop":
             mode.touch()
             return "Future recoveries will open the chat in Desktop for you to continue. The current pause setting is preserved."
@@ -40,7 +46,7 @@ def command(root, action):
     if action == "stop":
         (root / "disable-wake").touch()
         (root / "allow-hook-checkpoints").unlink(missing_ok=True)
-    for name in ("pending.json", "progress-turn.txt", "override.json", "armed-recovery.json"):
+    for name in ("pending.json", "progress-turn.txt", "override.json", "armed-recovery.json", "delivery.json"):
         (root / name).unlink(missing_ok=True)
     if action == "stop":
         return "Pending work cancelled. Auto-resume off. Quota checks remain on."
@@ -55,6 +61,13 @@ def command(root, action):
 def operator(root, kind, prompt):
     if kind != "UserPromptSubmit" or not isinstance(prompt, str):
         return None
+    if prompt.startswith("[Quota Guard recovery "):
+        from wake import accept_delivery
+
+        if not accept_delivery(root, prompt):
+            return "This automatic recovery has expired or was cancelled."
+        return None
+    (root / "delivery.json").unlink(missing_ok=True)
     text = prompt.strip().lower()
     if text in ("$quota-stop", "$quota-start", "$quota-checkpoints"):
         return command(root, text[7:])
@@ -64,9 +77,9 @@ def operator(root, kind, prompt):
 
 
 if __name__ == "__main__":
-    if (len(sys.argv) != 2 or sys.argv[1] not in ("stop", "start", "checkpoints", "arm", "desktop", "background", "takeover")
+    if (len(sys.argv) != 2 or sys.argv[1] not in ("stop", "start", "checkpoints", "arm", "desktop", "background", "queue", "takeover")
             or not (BASE / "gate.py").is_file() or str(uuid.UUID(BASE.name)) != BASE.name):
-        raise SystemExit("Run installed control.py with stop, start, checkpoints, arm, desktop, background or takeover.")
+        raise SystemExit("Run installed control.py with stop, start, checkpoints, arm, desktop, background, queue or takeover.")
     try:
         print(command(BASE, sys.argv[1]))
     except ValueError as exc:

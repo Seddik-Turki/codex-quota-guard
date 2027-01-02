@@ -30,6 +30,7 @@ Never fabricate a live status file. For a naturally occurring interruption, insp
 3. Check the timeline. The fallback watches for a matching turn with recent activity (120 seconds) and a checkpoint ending no more than 60 seconds before the sample. A subsequent automatic turn in the same goal can inherit its ticket. A new user prompt clears it.
 4. After quota recovery, check for `endedTurn` in the current status. A second app-server can show an active desktop turn as interrupted with a missing completion time. The queue waits for a terminal status and a valid `completedAt` timestamp. If the host never supplies one, inspect the conversation and use `$quota-stop` before continuing manually.
 5. Look for a claim, attempt record and wake-result.json. If the worker reports changed eligibility, check the latest turn, goal, workspace, hook trust and fresh usage before asking the operator how to proceed.
+6. With `control.py queue`, verify the `native-queue` marker and an empty `thread/queue/list` before a recovery. The worker submits through `thread/queue/add` and observes the owner. A busy queue, manual pause, expired reading or replacement prompt prevents delivery. Never retry an ambiguous submission by taking ownership of the conversation.
 
 ## 5. Operator commands
 
