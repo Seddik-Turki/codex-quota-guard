@@ -28,16 +28,21 @@ def command(root, action):
             return "Future recoveries will open the chat in Desktop for you to continue. The current pause setting is preserved."
         mode.unlink(missing_ok=True)
         return "Future recoveries can run in a separate worker that holds the chat. The current pause setting is preserved."
-    if action == "arm":
+    if action in ("arm", "checkpoint"):
         from meter import Meter
         from wake import arm
 
         m = Meter()
         try:
-            arm(m, root)
+            durable = arm(m, root, checkpoint=action == "checkpoint")
         finally:
             m.close()
-        return "Armed one continuation of the latest unfinished turn after a future confirmed quota cutoff and recovery."
+        if action == "arm" and not durable:
+            return (
+                "Armed while the turn is running. This arm expires if the turn ends before the quota cutoff. "
+                "If you are about to leave an unfinished handoff at the quota reserve, run control.py checkpoint instead."
+            )
+        return "Marked the turn unfinished for one continuation after confirmed quota cutoff and recovery."
     if action == "checkpoints":
         if (root / "disable-wake").exists():
             return "Auto-resume is off. Enable it before opting into quota checkpoints."
@@ -78,9 +83,9 @@ def operator(root, kind, prompt):
 
 
 if __name__ == "__main__":
-    if (len(sys.argv) != 2 or sys.argv[1] not in ("stop", "start", "checkpoints", "arm", "desktop", "background", "queue", "takeover")
+    if (len(sys.argv) != 2 or sys.argv[1] not in ("stop", "start", "checkpoints", "arm", "checkpoint", "desktop", "background", "queue", "takeover")
             or not (BASE / "gate.py").is_file() or str(uuid.UUID(BASE.name)) != BASE.name):
-        raise SystemExit("Run installed control.py with stop, start, checkpoints, arm, desktop, background, queue or takeover.")
+        raise SystemExit("Run installed control.py with stop, start, checkpoints, arm, checkpoint, desktop, background, queue or takeover.")
     try:
         print(command(BASE, sys.argv[1]))
     except ValueError as exc:

@@ -410,7 +410,8 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
         sample(low)
         observe(fake, low, root)
         assert not pending.exists()  # Armed while live, then finished before cutoff.
-        arm(fake, root)  # Explicitly declare the completed summary unfinished.
+        fake.end = now + 6
+        assert not arm(fake, root, checkpoint=True)  # Mark the next summary while still running.
     low = dict(low, checked=now + 6)
     with patch("time.time", return_value=now + 7):
         observe(fake, low, root)
@@ -430,7 +431,7 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
             confirm_end(fake, full, root)
             launch(full, root)
             assert not start.called
-        fake.status, fake.end = "completed", now + 2
+        fake.status, fake.end = "completed", now + 6
         fake.goal = dict(threadId=THREAD, status="complete", createdAt=now - 100)
         assert not matches(fake, ticket, root)
         fake.goal = None
@@ -465,7 +466,7 @@ with tempfile.TemporaryDirectory() as folder, patch("wake.sp.Popen") as start:
         assert not matches(fake, ticket, root)
         command(root, "stop")
         assert not (root / ARMED).exists() and not pending.exists()
-print("PASS armed summary, confirmed early refill of both windows, one-shot, in-flight turn, new prompt and pause")
+print("PASS unfinished handoff checkpoint, both windows, one-shot, in-flight turn, new prompt and pause")
 
 with tempfile.TemporaryDirectory() as folder, patch("wake.os.startfile") as navigate:
     root = Path(folder) / THREAD

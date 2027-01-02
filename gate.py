@@ -75,6 +75,14 @@ def gate(event, root=BASE):
                     "Codex quota monitor. " + notice + summary(state)
                     + ". Stop before paid usage. Check the guard before long runs."
                 )
+                if (root / "native-queue").is_file() and any(
+                    window["left"] <= state["reserve"] + 5
+                    for window in state["windows"].values()
+                ):
+                    context.append(
+                        f"If authorized work remains and you are ending this turn to preserve quota, "
+                        f'run python "{root / "control.py"}" checkpoint before posting the handoff.'
+                    )
         except OSError:
             pass
     if context:

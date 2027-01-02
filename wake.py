@@ -214,7 +214,7 @@ def goal_info(m):
     return (g["status"], g["createdAt"])
 
 
-def arm(m, root):
+def arm(m, root, *, checkpoint=False):
     """Explicitly authorize one future recovery for the current turn."""
     if (root / "disable-wake").exists() or (root / "pending.json").exists():
         raise ValueError("Auto-resume must be enabled with no queued recovery.")
@@ -233,10 +233,12 @@ def arm(m, root):
         raise ValueError("The conversation changed while arming.")
     if (root / ("claimed-" + turn + ".json")).exists():
         raise ValueError("This turn already has a recovery claim.")
+    ended = has_ended(row, time.time())
     write(root / ARMED, dict(
         token=uuid.uuid4().hex, turn=turn, goal=goal[1] if goal else None,
-        at=time.time(), prompt=revision, ended=has_ended(row, time.time()),
+        at=time.time(), prompt=revision, ended=ended, checkpoint=checkpoint,
     ))
+    return ended or goal is not None
 
 
 def armed_matches(m, root, armed, turn):
@@ -261,9 +263,10 @@ def observe_armed(m, state, root, armed):
         cancelled.touch()
         return
     now = time.time()
-    # A turn armed while running without a goal can finish normally before
-    # quota runs low. Only an explicitly marked summary can predate the cutoff.
+    # A plain arm on a running turn can be followed by an ordinary completion.
+    # A checkpoint explicitly marks the upcoming handoff as unfinished.
     if (not pending.exists() and armed["goal"] is None and not armed["ended"]
+            and armed.get("checkpoint") is not True
             and has_ended(row, now) and row["completedAt"] <= state["checked"]):
         cancelled.touch()
         return
