@@ -568,7 +568,8 @@ for scenario in ("success", "busy", "cancel", "timeout", "stale", "new input"):
                     return dict(data=[])
                 prompt = queued[0]
                 if scenario == "success":
-                    assert not (action("UserPromptSubmit", prompt) or {}).get("stopReason")
+                    reply = action("UserPromptSubmit", prompt)
+                    assert "Resume only the unfinished task" in reply["hookSpecificOutput"]["additionalContext"]
                     assert not accept_delivery(root, prompt)
                     fake.last = "native"
                     fake.status = "completed"
@@ -582,6 +583,7 @@ for scenario in ("success", "busy", "cancel", "timeout", "stale", "new input"):
                 return dict(data=[dict(id="ours")])
             if method == "thread/queue/add":
                 queued.append(params["input"][0]["text"])
+                assert queued == ["New Quota available"]
                 return dict(queuedSubmission=dict(id="ours", clientUserMessageId=params["clientUserMessageId"]))
             if method == "thread/queue/delete":
                 removed.append(params["queuedSubmissionId"])

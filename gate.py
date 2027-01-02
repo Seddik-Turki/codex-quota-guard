@@ -16,9 +16,9 @@ def gate(event, root=BASE):
     from control import operator
 
     try:
-        message = operator(root, kind, event.get("prompt"))
+        message, recovery_context = operator(root, kind, event.get("prompt"))
     except OSError:
-        message = "Quota control failed. Check the installed directory."
+        message, recovery_context = "Quota control failed. Check the installed directory.", None
     del event
     if message:
         return {"continue": False, "stopReason": message}
@@ -46,6 +46,7 @@ def gate(event, root=BASE):
             "continue": False,
             "stopReason": "Codex quota guard paused this session. Included usage is low, blocked or unconfirmed. Wait for confirmed recovery.",
         }
+    context = [recovery_context] if recovery_context else []
     if kind in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
         try:
             prev = root / "delivered.txt"
@@ -70,17 +71,16 @@ def gate(event, root=BASE):
                 prev.write_text(stamp)
                 if notice:
                     ack.write_text(str(recovery.get("sequence", recovery["at"])))
-                return {
-                    "hookSpecificOutput": {
-                        "hookEventName": kind,
-                        "additionalContext": "Codex quota monitor. "
-                        + notice
-                        + summary(state)
-                        + ". Stop before paid usage. Check the guard before long runs.",
-                    }
-                }
+                context.append(
+                    "Codex quota monitor. " + notice + summary(state)
+                    + ". Stop before paid usage. Check the guard before long runs."
+                )
         except OSError:
             pass
+    if context:
+        return {"hookSpecificOutput": {
+            "hookEventName": kind, "additionalContext": "\n".join(context)
+        }}
     return None
 
 

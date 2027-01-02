@@ -23,6 +23,7 @@ PROMPT = (
     "revive cancelled goals or work on other projects. If there is no unfinished authorized work, stop."
 )
 ARMED = "armed-recovery.json"
+RECOVERY_TEXT = "New Quota available"
 
 
 def prompt_revision(root):
@@ -403,18 +404,18 @@ def accept_delivery(root, prompt):
     """Reject a delayed or replayed native submission at UserPromptSubmit."""
     path = root / "delivery.json"
     delivery = read(path)
-    if not isinstance(delivery, dict) or not delivery.get("token"):
-        return False
+    if not isinstance(delivery, dict) or not delivery.get("message"):
+        return None
     now = time.time()
-    if (not prompt.startswith(f"[Quota Guard recovery {delivery['token']}]\n")
+    if (prompt != RECOVERY_TEXT
             or not (root / "native-queue").is_file()
             or (root / "disable-wake").exists()
             or delivery.get("prompt") != prompt_revision(root)
             or not 0 <= now - delivery.get("at", 0) <= 120
             or not ready(delivery.get("ticket"), read(root / "status.json"), now)):
-        return False
+        return None
     path.unlink()
-    return True
+    return delivery["message"]
 
 
 def queue_recovery(m, root, ticket, message, current):
@@ -427,11 +428,10 @@ def queue_recovery(m, root, ticket, message, current):
         return "eligibility changed"
     token = str(uuid.uuid4())
     path = root / "delivery.json"
-    write(path, dict(token=token, at=time.time(), prompt=revision, ticket=ticket))
-    text = f"[Quota Guard recovery {token}]\n{message}"
+    write(path, dict(at=time.time(), prompt=revision, ticket=ticket, message=message))
     result = m.call("thread/queue/add", dict(
         **args, clientUserMessageId=token,
-        input=[dict(type="text", text=text, text_elements=[])],
+        input=[dict(type="text", text=RECOVERY_TEXT, text_elements=[])],
     ))
     submission = result["queuedSubmission"]
     if submission["clientUserMessageId"] != token:

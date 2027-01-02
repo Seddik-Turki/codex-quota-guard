@@ -60,20 +60,21 @@ def command(root, action):
 
 def operator(root, kind, prompt):
     if kind != "UserPromptSubmit" or not isinstance(prompt, str):
-        return None
-    if prompt.startswith("[Quota Guard recovery "):
-        from wake import accept_delivery
+        return None, None
+    from wake import RECOVERY_TEXT, accept_delivery
 
-        if not accept_delivery(root, prompt):
-            return "This automatic recovery has expired or was cancelled."
-        return None
+    if prompt == RECOVERY_TEXT:
+        context = accept_delivery(root, prompt)
+        return (None, context) if context else ("This automatic recovery has expired or was cancelled.", None)
+    if prompt.startswith("[Quota Guard recovery "):
+        return "This automatic recovery has expired or was cancelled.", None
     (root / "delivery.json").unlink(missing_ok=True)
     text = prompt.strip().lower()
     if text in ("$quota-stop", "$quota-start", "$quota-checkpoints"):
-        return command(root, text[7:])
+        return command(root, text[7:]), None
     if text.split(maxsplit=1)[:1] == ["$quota-once"]:
-        return "Credit overrides are disabled. Wait for confirmed recovery."
-    return None
+        return "Credit overrides are disabled. Wait for confirmed recovery.", None
+    return None, None
 
 
 if __name__ == "__main__":
